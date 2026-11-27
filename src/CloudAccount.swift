@@ -1,0 +1,217 @@
+import Foundation
+import Security
+
+/// Anonymous per-machine cloud account on the Screen Q&A license server.
+///
+/// The account name is derived from the machine code plus a random suffix and
+/// the password lives only in the Keychain, so users never see or type it. The
+/// account grants quota-limited access to the server's DeepSeek proxy
+/// (`/v1/chat/completions`), which means answering works without a DSH install
+/// and without the user's own DeepSeek API key.
+final class CloudAccount {
+    static let shared = CloudAccount()
+
+    enum CloudError: LocalizedError {
+        case serverUnavailable(String)
+        case registerFailed(String)
+        case invalidResponse
+
+        var errorDescription: String? {
+            switch self {
+            case .serverUnavailable(let server):
+                return "连不上云端服务器 \(server)。请检查网络，或在「设置」里改用其它答题方式。"
+            case .registerFailed(let reason):
+                return "无法创建本机云端账号：\(reason)"
+            case .invalidResponse:
+                return "云端服务器返回了无法解析的内容"
+            }
+        }
+    }
+
+    private let service = "com.qiancheng.screenqabar"
+    private let tokenAccount = "cloud-token"
+    private let passwordAccount = "cloud-password"
+    private let nameDefaultsKey = "cloudAccountName"
+    private let defaults = UserDefaults.standard
+
+    var serverAddress: String { LicenseManager.shared.serverAddress() }
+
+    // MARK: - Public API
+
+    /// Returns a bearer token for the cloud proxy. Registers the machine account
+    /// on first use; call from a background thread.
+    func token(forceRefresh: Bool = false) throws -> String {
+        if !forceRefresh, let cached = readKeychain(tokenAccount), !cached.isEmpty {
+            return cached
+        }
+        let server = serverAddress
+        var name = accountName()
+        var password = readKeychain(passwordAccount) ?? Self.randomHex(32)
+
+        if let token = authToken(server: server, path: "/api/login", name: name, password: password) {
+            writeKeychain(password, account: passwordAccount)
+            writeKeychain(token, account: tokenAccount)
+            return token
+        }
+        if let token = authToken(server: server, path: "/api/register", name: name, password: password) {
+            writeKeychain(password, account: passwordAccount)
+            writeKeychain(token, account: tokenAccount)
+            return token
+        }
+        // The stored name may exist on the server with another password (for
+        // example after the Keychain was reset). Start a fresh identity.
+        name = newIdentityName()
+        password = Self.randomHex(32)
+        if let token = authToken(server: server, path: "/api/register", name: name, password: password) {
+            writeKeychain(password, account: passwordAccount)
+            writeKeychain(token, account: tokenAccount)
+            return token
+        }
+        throw CloudError.registerFailed("\(server) 拒绝登录或注册，请稍后再试")
+    }
+
+    func invalidateToken() {
+        deleteKeychain(tokenAccount)
+    }
+
+    /// Human readable quota summary for the settings window / CLI tests.
+    func quotaSummary(forceRefresh: Bool = true) throws -> String {
+        let details = try quotaDetails(forceRefresh: forceRefresh)
+        let name = details["name"] as? String ?? "?"
+        let quota = details["quota"] as? Int ?? 300_000
+        let used = details["used"] as? Int ?? 0
+        return "\(name) · 今日已用 \(used) tokens / 每日额度 \(quota)"
+    }
+
+    /// Structured quota info (server-backed anonymous account).
+    func quotaDetails(forceRefresh: Bool = true) throws -> [String: Any] {
+        let token = try self.token(forceRefresh: forceRefresh)
+        let server = serverAddress
+        guard let url = URL(string: server + "/api/me") else {
+            throw CloudError.serverUnavailable(server)
+        }
+        var request = URLRequest(url: url, timeoutInterval: LicenseManager.requestTimeout)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("ScreenQABar/macOS", forHTTPHeaderField: "User-Agent")
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var payload: [String: Any]?
+        var statusCode = 0
+        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+            statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if let data = data,
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                payload = object
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        _ = semaphore.wait(timeout: .now() + LicenseManager.requestTimeout + 5)
+        task.cancel()
+
+        guard statusCode == 200, let object = payload else {
+            throw CloudError.invalidResponse
+        }
+        let user = object["user"] as? [String: Any] ?? [:]
+        let stats = object["stats"] as? [String: Any] ?? [:]
+        let today = stats["today"] as? [String: Any] ?? [:]
+        return [
+            "name": user["name"] as? String ?? "?",
+            "quota": user["quota_day"] as? Int ?? 300_000,
+            "used": today["t"] as? Int ?? 0,
+            "server": server
+        ]
+    }
+
+    // MARK: - Account identity
+
+    private func accountName() -> String {
+        if let stored = defaults.string(forKey: nameDefaultsKey), !stored.isEmpty {
+            return stored
+        }
+        let name = newIdentityName()
+        defaults.set(name, forKey: nameDefaultsKey)
+        return name
+    }
+
+    /// `mac-<machine code prefix>-<random 4 hex>` (19 characters, matches the
+    /// server's 2–20 character user name rule).
+    private func newIdentityName() -> String {
+        let base = MachineCode.current.replacingOccurrences(of: "-", with: "").lowercased()
+        let name = "mac-" + String(base.prefix(10)) + "-" + Self.randomHex(4)
+        defaults.set(name, forKey: nameDefaultsKey)
+        return name
+    }
+
+    private static func randomHex(_ length: Int) -> String {
+        let alphabet = Array("0123456789abcdef")
+        var bytes = [UInt8](repeating: 0, count: length)
+        _ = SecRandomCopyBytes(kSecRandomDefault, length, &bytes)
+        return String(bytes.map { alphabet[Int($0) % alphabet.count] })
+    }
+
+    // MARK: - Networking
+
+    private func authToken(server: String, path: String, name: String,
+                           password: String) -> String? {
+        guard let url = URL(string: server + path) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: LicenseManager.requestTimeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("ScreenQABar/macOS", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "name": name, "password": password
+        ])
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var token: String?
+        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200, let data = data,
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let value = object["token"] as? String, !value.isEmpty {
+                token = value
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        _ = semaphore.wait(timeout: .now() + LicenseManager.requestTimeout + 5)
+        task.cancel()
+        return token
+    }
+
+    // MARK: - Keychain
+
+    private func baseQuery(_ account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+    }
+
+    private func readKeychain(_ account: String) -> String? {
+        var query = baseQuery(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let value = String(data: data, encoding: .utf8), !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private func writeKeychain(_ value: String, account: String) {
+        deleteKeychain(account)
+        var query = baseQuery(account)
+        query[kSecValueData as String] = Data(value.utf8)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        _ = SecItemAdd(query as CFDictionary, nil)
+    }
+
+    private func deleteKeychain(_ account: String) {
+        _ = SecItemDelete(baseQuery(account) as CFDictionary)
+    }
+}

@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(menuItem("设置…", action: #selector(openSettings), key: ",", modifiers: [.command]))
         menu.addItem(menuItem("测试连接", action: #selector(testConnection), key: "", modifiers: []))
+        menu.addItem(menuItem("检查更新…", action: #selector(checkForUpdates), key: "", modifiers: []))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(menuItem("屏幕录制权限…", action: #selector(openScreenRecordingSettings), key: "", modifiers: []))
         menu.addItem(menuItem("关于 Screen Q&A", action: #selector(showAbout), key: "", modifiers: []))
@@ -145,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ProgressHUD.shared.hide()
                 switch result {
                 case .success(let answer):
+                    self?.copyAnswerIfNeeded(answer)
                     ResultWindowController.shared.show(question: text, result: answer)
                 case .failure(let error):
                     self?.showAlert(title: "答题失败", message: error.localizedDescription)
@@ -159,24 +161,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func testConnection() {
         ProgressHUD.shared.show("正在测试连接…")
-        AnswerClient.shared.bridgeHealth { [weak self] result in
+        AnswerClient.shared.testCurrentBackend { [weak self] result in
             DispatchQueue.main.async {
                 ProgressHUD.shared.hide()
+                let backend = SettingsStore.shared.backend
                 switch result {
                 case .success(let info):
-                    self?.showAlert(title: "本地桥已连接", message: "screen-qa 插件正在运行：\(info)\n\n答题方式为「DSH 本地桥」时无需 API Key。")
+                    self?.showAlert(title: "连接正常",
+                                    message: "\(info)\n\n当前答题方式：\(backend.title)")
                 case .failure(let error):
-                    self?.showAlert(title: "本地桥不可用",
-                                    message: "\(error.localizedDescription)\n\n请在 DSH 的插件列表里启用 dsh-screen-qa（0.2.0+），并确认答题方式为「DSH 本地桥」。")
+                    self?.showAlert(title: "连接失败",
+                                    message: "\(error.localizedDescription)\n\n当前答题方式：\(backend.title)")
                 }
             }
         }
     }
 
+    @objc func checkForUpdates() {
+        UpdateChecker.check()
+    }
+
+    /// Copies the final answer to the clipboard when auto-copy is enabled.
+    private func copyAnswerIfNeeded(_ answer: AnswerResult) {
+        guard SettingsStore.shared.autoCopy, !answer.answer.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(answer.answer, forType: .string)
+    }
+
     @objc func showAbout() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
         showAlert(title: "Screen Q&A \(version)",
-                  message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。答题通过 DSH 的 screen-qa 本地桥复用已登录的 DeepSeek 账号模型，或使用你自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。\n\n授权：一机一码，首次打开享 7 天试用，可在菜单栏「授权…」中查看机器码并激活。提示词与答案仅在本机与 DeepSeek 服务之间传输。")
+                  message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。默认答题方式为「云端额度」：App 自动创建一个与本机绑定的匿名账号，经 q.wuyolo.com 的代理调用 DeepSeek，无需 DSH、无需自己的 API Key，每日有免费额度；也可在「设置」里改用 DSH 本地桥或自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。\n\n授权：一机一码，首次打开享 7 天试用，可在菜单栏「授权…」中查看机器码并激活。提示词与答案仅在本机与 DeepSeek 服务之间传输。")
     }
 
     @objc func quit() {
@@ -265,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         ProgressHUD.shared.hide()
                         switch result {
                         case .success(let answer):
+                            self.copyAnswerIfNeeded(answer)
                             ResultWindowController.shared.show(question: text, result: answer)
                         case .failure(let error):
                             self.showAlert(title: "答题失败", message: error.localizedDescription)

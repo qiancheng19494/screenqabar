@@ -159,6 +159,19 @@ func runCLI(args: [String]) -> Bool {
         }
         return true
 
+    case "--cloud-status":
+        do {
+            let details = try CloudAccount.shared.quotaDetails()
+            if let data = try? JSONSerialization.data(withJSONObject: details, options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+        } catch {
+            cliPrintError(error.localizedDescription)
+            exit(1)
+        }
+        return true
+
     case "--license-deactivate":
         LicenseManager.shared.deactivate()
         cliPrintLicense(LicenseManager.shared.status(reachServer: false))

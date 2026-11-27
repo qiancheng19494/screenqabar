@@ -88,8 +88,10 @@ final class LicenseManager {
         }
         state = LicenseState()
         load()
-        if state.server.isEmpty {
-            state.server = environment["SQA_LICENSE_SERVER"].flatMap { $0.isEmpty ? nil : $0 } ?? LicenseManager.defaultServer
+        // Test hook: `SQA_LICENSE_SERVER` points the whole client (license
+        // checks and the cloud-answer proxy) at a local server.
+        if let override = environment["SQA_LICENSE_SERVER"], !override.isEmpty {
+            state.server = override
         }
     }
 

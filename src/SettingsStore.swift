@@ -3,14 +3,19 @@ import Security
 
 enum QABackend: String {
     case bridge = "bridge"
+    case cloud = "cloud"
     case apiKey = "apiKey"
 
     var title: String {
         switch self {
-        case .bridge: return "DSH 本地桥（推荐，免 API Key）"
-        case .apiKey: return "DeepSeek API Key"
+        case .bridge: return "DSH 本地桥（需装 DSH 插件）"
+        case .cloud: return "云端额度（免 Key，自动账号，推荐）"
+        case .apiKey: return "DeepSeek API Key（自己的 Key）"
         }
     }
+
+    /// Display order in the settings popup.
+    static let ordered: [QABackend] = [.cloud, .bridge, .apiKey]
 }
 
 /// Persistent app settings: non-secret values in UserDefaults, the API key in the Keychain.
@@ -26,11 +31,26 @@ final class SettingsStore {
         static let bridgePort = "bridgePort"
         static let samples = "samples"
         static let model = "model"
+        static let autoCopy = "autoCopy"
     }
 
     var backend: QABackend {
-        get { QABackend(rawValue: defaults.string(forKey: Key.backend) ?? "") ?? .bridge }
+        get {
+            // Test hook: `SQA_BACKEND=cloud` forces a backend for one process
+            // without touching the user's saved settings.
+            if let env = ProcessInfo.processInfo.environment["SQA_BACKEND"],
+               let value = QABackend(rawValue: env) {
+                return value
+            }
+            return QABackend(rawValue: defaults.string(forKey: Key.backend) ?? "") ?? .cloud
+        }
         set { defaults.set(newValue.rawValue, forKey: Key.backend) }
+    }
+
+    /// Copy the answer to the clipboard automatically when a result is shown.
+    var autoCopy: Bool {
+        get { (defaults.object(forKey: Key.autoCopy) as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: Key.autoCopy) }
     }
 
     var bridgePort: Int {

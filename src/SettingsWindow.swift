@@ -19,7 +19,9 @@ final class SettingsWindowController {
         DispatchQueue.main.async {
             self.buildIfNeeded()
             let store = SettingsStore.shared
-            self.backendPopup?.selectItem(at: store.backend == .bridge ? 0 : 1)
+            if let index = QABackend.ordered.firstIndex(of: store.backend) {
+                self.backendPopup?.selectItem(at: index)
+            }
             self.apiKeyField?.stringValue = store.apiKey
             self.portField?.stringValue = String(store.bridgePort)
             self.modelField?.stringValue = store.model
@@ -54,7 +56,7 @@ final class SettingsWindowController {
         content.addSubview(backendLabel)
 
         let popup = NSPopUpButton(frame: NSRect(x: 124, y: height - 62, width: 370, height: 26))
-        popup.addItems(withTitles: [QABackend.bridge.title, QABackend.apiKey.title])
+        popup.addItems(withTitles: QABackend.ordered.map { $0.title })
         popup.target = self
         popup.action = #selector(backendChanged)
         content.addSubview(popup)
@@ -84,7 +86,7 @@ final class SettingsWindowController {
         self.samplesField = samples
 
         let hint = NSTextField(wrappingLabelWithString:
-            "推荐使用 DSH 本地桥：只需在 DSH 中启用 screen-qa 插件，App 复用已登录的 DSH 账号模型，无需 API Key。\n直连模式会把题目直接发往 api.deepseek.com，并用多次采样多数投票。")
+            "云端额度（推荐）：App 自动创建一个与本机绑定的匿名账号，走 q.wuyolo.com 的 DeepSeek 代理答题，无需 DSH、无需自己的 API Key，每日有免费额度。\nDSH 本地桥：在 DSH 中启用 screen-qa 插件后复用已登录账号模型。\nAPI Key：题目会直接发往 api.deepseek.com，用你自己的 Key 计费。")
         hint.frame = NSRect(x: 20, y: height - 322, width: width - 40, height: 64)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
@@ -129,15 +131,21 @@ final class SettingsWindowController {
         refreshBackendFields()
     }
 
+    private var selectedBackend: QABackend {
+        let index = backendPopup?.indexOfSelectedItem ?? 0
+        guard index >= 0, index < QABackend.ordered.count else { return .cloud }
+        return QABackend.ordered[index]
+    }
+
     private func refreshBackendFields() {
-        let isBridge = (backendPopup?.indexOfSelectedItem ?? 0) == 0
-        apiKeyField?.isEnabled = !isBridge
-        portField?.isEnabled = isBridge
+        let backend = selectedBackend
+        apiKeyField?.isEnabled = (backend == .apiKey)
+        portField?.isEnabled = (backend == .bridge)
     }
 
     @objc private func saveSettings() {
         let store = SettingsStore.shared
-        store.backend = (backendPopup?.indexOfSelectedItem ?? 0) == 0 ? .bridge : .apiKey
+        store.backend = selectedBackend
         if let portText = portField?.stringValue, let port = Int(portText), port > 0 {
             store.bridgePort = port
         }
@@ -153,35 +161,18 @@ final class SettingsWindowController {
 
     @objc private func testConnection() {
         saveSettings()
-        let store = SettingsStore.shared
         statusLabel?.stringValue = "正在测试…"
         statusLabel?.textColor = .secondaryLabelColor
 
-        switch store.backend {
-        case .bridge:
-            AnswerClient.shared.bridgeHealth { result in
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let info):
-                        self.statusLabel?.stringValue = "✓ 本地桥可用：\(info)"
-                        self.statusLabel?.textColor = .systemGreen
-                    case .failure(let error):
-                        self.statusLabel?.stringValue = "✗ \(error.localizedDescription)"
-                        self.statusLabel?.textColor = .systemRed
-                    }
-                }
-            }
-        case .apiKey:
-            AnswerClient.shared.testApiKey { result in
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success:
-                        self.statusLabel?.stringValue = "✓ API Key 可用"
-                        self.statusLabel?.textColor = .systemGreen
-                    case .failure(let error):
-                        self.statusLabel?.stringValue = "✗ \(error.localizedDescription)"
-                        self.statusLabel?.textColor = .systemRed
-                    }
+        AnswerClient.shared.testCurrentBackend { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let info):
+                    self.statusLabel?.stringValue = "✓ \(info)"
+                    self.statusLabel?.textColor = .systemGreen
+                case .failure(let error):
+                    self.statusLabel?.stringValue = "✗ \(error.localizedDescription)"
+                    self.statusLabel?.textColor = .systemRed
                 }
             }
         }

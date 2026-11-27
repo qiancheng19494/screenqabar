@@ -16,6 +16,7 @@ enum AnswerError: LocalizedError {
     case http(Int, String)
     case network(String)
     case emptyAnswer
+    case cloudQuota(String)
     case bridgeFailed(String)
 
     var errorDescription: String? {
@@ -25,6 +26,7 @@ enum AnswerError: LocalizedError {
         case .http(let code, let body): return "HTTP \(code)：\(body)"
         case .network(let message): return "网络错误：\(message)"
         case .emptyAnswer: return "模型没有返回可用答案"
+        case .cloudQuota(let message): return message
         case .bridgeFailed(let message): return "本地桥返回错误：\(message)"
         }
     }
@@ -51,6 +53,8 @@ final class AnswerClient {
         switch store.backend {
         case .bridge:
             bridgeAnswer(question: question, completion: completion)
+        case .cloud:
+            cloudAnswer(question: question, completion: completion)
         case .apiKey:
             directAnswer(question: question, completion: completion)
         }
@@ -157,6 +161,124 @@ final class AnswerClient {
         }.resume()
     }
 
+    // MARK: - Cloud quota (license server proxy)
+
+    /// Answers through the Screen Q&A server's DeepSeek proxy using the
+    /// anonymous per-machine cloud account (no DSH, no user API key).
+    private func cloudAnswer(question: String, retried: Bool = false,
+                             completion: @escaping (Result<AnswerResult, Error>) -> Void) {
+        let store = SettingsStore.shared
+        DispatchQueue.global(qos: .userInitiated).async {
+            let token: String
+            do {
+                token = try CloudAccount.shared.token(forceRefresh: retried)
+            } catch {
+                completion(.failure(error))
+                return
+            }
+            let endpoint = CloudAccount.shared.serverAddress + "/v1/chat/completions"
+            self.sampleAnswer(question: question, bearer: token, endpoint: endpoint,
+                              model: store.model, samples: store.samples,
+                              source: "云端额度 · \(store.model)") { result in
+                if case .failure(AnswerError.http(401, _)) = result, !retried {
+                    CloudAccount.shared.invalidateToken()
+                    self.cloudAnswer(question: question, retried: true, completion: completion)
+                    return
+                }
+                completion(result.mapError { self.friendlyCloudError($0) })
+            }
+        }
+    }
+
+    private func friendlyCloudError(_ error: Error) -> Error {
+        guard case AnswerError.http(let code, let body) = error else { return error }
+        if code == 402 || code == 429, body.contains("额度") {
+            return AnswerError.cloudQuota(
+                "云端今日额度已用完，明天会自动恢复；也可以在「设置」里改用 DSH 本地桥或自己的 API Key。")
+        }
+        return error
+    }
+
+    func testCloud(completion: @escaping (Result<String, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let summary = try CloudAccount.shared.quotaSummary()
+                completion(.success(summary))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func testCurrentBackend(completion: @escaping (Result<String, Error>) -> Void) {
+        switch SettingsStore.shared.backend {
+        case .bridge: bridgeHealth(completion: completion)
+        case .cloud: testCloud(completion: completion)
+        case .apiKey: testApiKey(completion: completion)
+        }
+    }
+
+    /// Runs `samples` independent chat requests and majority-votes the answers.
+    private func sampleAnswer(question: String, bearer: String, endpoint: String,
+                              model: String, samples: Int, source: String,
+                              completion: @escaping (Result<AnswerResult, Error>) -> Void) {
+        let started = Date()
+        let lock = NSLock()
+        var texts: [String] = []
+        var firstError: Error?
+        let group = DispatchGroup()
+
+        for _ in 0..<max(1, samples) {
+            group.enter()
+            requestChat(apiKey: bearer, model: model, question: question, endpoint: endpoint) { result in
+                lock.lock()
+                switch result {
+                case .success(let text): texts.append(text)
+                case .failure(let error): if firstError == nil { firstError = error }
+                }
+                lock.unlock()
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .global(qos: .userInitiated)) {
+            lock.lock()
+            let collected = texts
+            lock.unlock()
+            guard !collected.isEmpty else {
+                completion(.failure(firstError ?? AnswerError.emptyAnswer))
+                return
+            }
+
+            let parsed = collected.map { AnswerParsing.parse($0) }
+            let votes = parsed.map { AnswerParsing.normalize($0.answer) }.filter { !$0.isEmpty }
+            var counts: [String: Int] = [:]
+            for vote in votes { counts[vote, default: 0] += 1 }
+            let top = counts.max { $0.value < $1.value }
+            let answer = top?.key ?? ""
+            let agreement = Double(top?.value ?? 0) / Double(collected.count)
+            let confidence: String
+            if answer.isEmpty {
+                confidence = "存疑"
+            } else if agreement >= 0.999 {
+                confidence = "高"
+            } else if agreement >= 0.6 {
+                confidence = "中"
+            } else {
+                confidence = "存疑"
+            }
+            completion(.success(AnswerResult(
+                answer: answer,
+                fill: parsed.first?.fill ?? "",
+                confidence: confidence,
+                agreement: agreement,
+                elapsed: Date().timeIntervalSince(started),
+                reasoning: parsed.first?.reasoning ?? "",
+                source: "\(source) · \(collected.count) 次采样"
+            )))
+        }
+    }
+
     // MARK: - Direct DeepSeek API
 
     private func directAnswer(question: String, completion: @escaping (Result<AnswerResult, Error>) -> Void) {
@@ -228,9 +350,10 @@ final class AnswerClient {
     }
 
     private func requestChat(apiKey: String, model: String, question: String,
+                             endpoint: String = "https://api.deepseek.com/chat/completions",
                              completion: @escaping (Result<String, Error>) -> Void) {
-        guard let url = URL(string: "https://api.deepseek.com/chat/completions") else {
-            completion(.failure(AnswerError.badURL("https://api.deepseek.com/chat/completions")))
+        guard let url = URL(string: endpoint) else {
+            completion(.failure(AnswerError.badURL(endpoint)))
             return
         }
         var request = URLRequest(url: url)

@@ -1,0 +1,241 @@
+import AppKit
+import Carbon.HIToolbox
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private let overlay = CaptureOverlayController()
+
+    // MARK: - Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusItem()
+        registerHotKey()
+        appLog("launched; screenRecordingPermission=\(CGPreflightScreenCaptureAccess())")
+        requestScreenRecordingPermissionIfNeeded()
+    }
+
+    private func appLog(_ message: String) {
+        let formatter = ISO8601DateFormatter()
+        let line = "[\(formatter.string(from: Date()))] \(message)\n"
+        let path = "/tmp/screenqabar.log"
+        if let data = line.data(using: .utf8) {
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile()
+                handle.write(data)
+                handle.closeFile()
+            } else {
+                try? data.write(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let hotKeyRef = hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        if let hotKeyHandler = hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+    }
+
+    // MARK: - Menu bar
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Screen Q&A")
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = "Screen Q&A · ⌃⌥Q 截屏答题"
+        }
+
+        let menu = NSMenu()
+        menu.addItem(menuItem("截屏答题", action: #selector(captureAndAnswer), key: "q", modifiers: [.control, .option]))
+        menu.addItem(menuItem("用剪贴板内容答题", action: #selector(answerFromClipboard), key: "", modifiers: []))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(menuItem("设置…", action: #selector(openSettings), key: ",", modifiers: [.command]))
+        menu.addItem(menuItem("测试连接", action: #selector(testConnection), key: "", modifiers: []))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(menuItem("屏幕录制权限…", action: #selector(openScreenRecordingSettings), key: "", modifiers: []))
+        menu.addItem(menuItem("关于 Screen Q&A", action: #selector(showAbout), key: "", modifiers: []))
+        menu.addItem(menuItem("退出", action: #selector(quit), key: "", modifiers: []))
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func menuItem(_ title: String, action: Selector, key: String, modifiers: NSEvent.ModifierFlags) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        if !modifiers.isEmpty { item.keyEquivalentModifierMask = modifiers }
+        return item
+    }
+
+    // MARK: - Global hotkey ⌃⌥Q
+
+    private func registerHotKey() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                      eventKind: UInt32(kEventHotKeyPressed))
+        let selfPointer = Unmanaged.passUnretained(self).toOpaque()
+
+        let handler: EventHandlerUPP = { _, _, userData -> OSStatus in
+            guard let userData = userData else { return OSStatus(eventNotHandledErr) }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async { delegate.captureAndAnswer() }
+            return noErr
+        }
+
+        InstallEventHandler(GetApplicationEventTarget(), handler, 1, &eventType, selfPointer, &hotKeyHandler)
+
+        let hotKeyID = EventHotKeyID(signature: OSType(0x5351_4142), id: 1) // 'SQAB'
+        RegisterEventHotKey(UInt32(kVK_ANSI_Q),
+                            UInt32(controlKey | optionKey),
+                            hotKeyID,
+                            GetApplicationEventTarget(),
+                            0,
+                            &hotKeyRef)
+    }
+
+    // MARK: - Actions
+
+    @objc func captureAndAnswer() {
+        guard !overlay.isActive else { return }
+        guard ensureScreenRecordingPermission() else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        overlay.begin { [weak self] region in
+            guard let self = self else { return }
+            guard let region = region else { return }
+            DispatchQueue.main.async { self.runRegionFlow(region: region) }
+        }
+    }
+
+    @objc func answerFromClipboard() {
+        let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else {
+            showAlert(title: "剪贴板为空", message: "先复制题目文字，再选择「用剪贴板内容答题」。")
+            return
+        }
+        ProgressHUD.shared.show("正在作答…")
+        AnswerClient.shared.answer(question: text) { [weak self] result in
+            DispatchQueue.main.async {
+                ProgressHUD.shared.hide()
+                switch result {
+                case .success(let answer):
+                    ResultWindowController.shared.show(question: text, result: answer)
+                case .failure(let error):
+                    self?.showAlert(title: "答题失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @objc func openSettings() {
+        SettingsWindowController.shared.show()
+    }
+
+    @objc func testConnection() {
+        ProgressHUD.shared.show("正在测试连接…")
+        AnswerClient.shared.bridgeHealth { [weak self] result in
+            DispatchQueue.main.async {
+                ProgressHUD.shared.hide()
+                switch result {
+                case .success(let info):
+                    self?.showAlert(title: "本地桥已连接", message: "screen-qa 插件正在运行：\(info)\n\n答题方式为「DSH 本地桥」时无需 API Key。")
+                case .failure(let error):
+                    self?.showAlert(title: "本地桥不可用",
+                                    message: "\(error.localizedDescription)\n\n请在 DSH 的插件列表里启用 dsh-screen-qa（0.2.0+），并确认答题方式为「DSH 本地桥」。")
+                }
+            }
+        }
+    }
+
+    @objc func showAbout() {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        showAlert(title: "Screen Q&A \(version)",
+                  message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。答题通过 DSH 的 screen-qa 本地桥复用已登录的 DeepSeek 账号模型，或使用你自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。")
+    }
+
+    @objc func quit() {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - Screen recording permission
+
+    private func requestScreenRecordingPermissionIfNeeded() {
+        if CGPreflightScreenCaptureAccess() { return }
+        // Shows the system prompt on first launch; later calls only return the current state.
+        _ = CGRequestScreenCaptureAccess()
+    }
+
+    @discardableResult
+    private func ensureScreenRecordingPermission() -> Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        _ = CGRequestScreenCaptureAccess()
+        let alert = NSAlert()
+        alert.messageText = "需要「屏幕录制」权限"
+        alert.informativeText = "Screen Q&A 用系统截图读取屏幕上的题目。请在「系统设置 → 隐私与安全性 → 屏幕录制」中勾选 Screen QABar，然后重新启动 App。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            openScreenRecordingSettings()
+        }
+        return false
+    }
+
+    @objc func openScreenRecordingSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Flow
+
+    private func runRegionFlow(region: CGRect) {
+        ProgressHUD.shared.show("正在截屏…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let path = ScreenCapture.temporaryPath()
+            do {
+                try ScreenCapture.capture(region: region, to: path)
+                DispatchQueue.main.async { ProgressHUD.shared.update("正在识别文字…") }
+                let text = try ScreenOCR.recognize(imageAt: path)
+                try? FileManager.default.removeItem(atPath: path)
+
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw OCRFailure.emptyResult
+                }
+                DispatchQueue.main.async { ProgressHUD.shared.update("正在作答…") }
+                AnswerClient.shared.answer(question: text) { result in
+                    DispatchQueue.main.async {
+                        ProgressHUD.shared.hide()
+                        switch result {
+                        case .success(let answer):
+                            ResultWindowController.shared.show(question: text, result: answer)
+                        case .failure(let error):
+                            self.showAlert(title: "答题失败", message: error.localizedDescription)
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    ProgressHUD.shared.hide()
+                    self.showAlert(title: "处理失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func showAlert(title: String, message: String) {
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+        }
+    }
+}

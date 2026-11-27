@@ -49,6 +49,26 @@ func runAnswerFlow(question: String) -> Int32 {
     }
 }
 
+
+func cliPrintLicense(_ status: LicenseStatus) {
+    var payload = status.serialized
+    payload["machine"] = LicenseManager.shared.machineCode
+    payload["server"] = LicenseManager.shared.serverAddress()
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+}
+
+func requireLicense() -> Bool {
+    let status = LicenseManager.shared.status()
+    guard status.isUsable else {
+        cliPrintError(status.summary)
+        return false
+    }
+    return true
+}
+
 func runCLI(args: [String]) -> Bool {
     // LaunchServices may prepend its own arguments (e.g. -psn_...) when the app
     // is started with `open --args`; locate the first CLI flag anywhere.
@@ -74,6 +94,7 @@ func runCLI(args: [String]) -> Bool {
             cliPrintError("usage: ScreenQABar --answer \"question text\"")
             return true
         }
+        guard requireLicense() else { return true }
         exit(runAnswerFlow(question: question))
 
     case "--capture":
@@ -111,11 +132,37 @@ func runCLI(args: [String]) -> Bool {
             print("----- OCR -----")
             print(text)
             print("----- ANSWER -----")
+            guard requireLicense() else { exit(3) }
             exit(runAnswerFlow(question: text))
         } catch {
             cliPrintError(error.localizedDescription)
             return true
         }
+
+
+    case "--license-status":
+        cliPrintLicense(LicenseManager.shared.status())
+        return true
+
+    case "--license-activate":
+        guard let key = cliValue(args, "--license-activate") else {
+            cliPrintError("usage: ScreenQABar --license-activate <KEY> [--license-server <URL>]")
+            return true
+        }
+        let result = LicenseManager.shared.activate(key: key, server: cliValue(args, "--license-server"))
+        switch result {
+        case .success(let status):
+            cliPrintLicense(status)
+        case .failure(let error):
+            cliPrintError(error.description)
+            exit(4)
+        }
+        return true
+
+    case "--license-deactivate":
+        LicenseManager.shared.deactivate()
+        cliPrintLicense(LicenseManager.shared.status(reachServer: false))
+        return true
 
     default:
         return false

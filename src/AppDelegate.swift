@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private let overlay = CaptureOverlayController()
+    private var licenseInfoItem: NSMenuItem?
 
     // MARK: - Lifecycle
 
@@ -14,6 +15,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
         appLog("launched; screenRecordingPermission=\(CGPreflightScreenCaptureAccess())")
         requestScreenRecordingPermissionIfNeeded()
+
+        LicenseWindowController.shared.onStatusChange = { [weak self] in self?.refreshLicenseMenu() }
+        refreshLicenseMenu()
+        let license = LicenseManager.shared.status()
+        appLog("license: \(license.summary)")
+        if !license.isUsable {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                LicenseWindowController.shared.show()
+            }
+        }
     }
 
     private func appLog(_ message: String) {
@@ -43,17 +54,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu bar
 
     private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             let image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Screen Q&A")
             image?.isTemplate = true
             button.image = image
+            button.imagePosition = .imageLeading
+            button.title = " Q&A"
+            button.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
             button.toolTip = "Screen Q&A · ⌃⌥Q 截屏答题"
         }
 
         let menu = NSMenu()
         menu.addItem(menuItem("截屏答题", action: #selector(captureAndAnswer), key: "q", modifiers: [.control, .option]))
         menu.addItem(menuItem("用剪贴板内容答题", action: #selector(answerFromClipboard), key: "", modifiers: []))
+        menu.addItem(NSMenuItem.separator())
+        let licenseInfo = menuItem("授权状态：加载中…", action: #selector(openLicense), key: "", modifiers: [])
+        licenseInfo.isEnabled = true
+        menu.addItem(licenseInfo)
+        menu.addItem(menuItem("授权…", action: #selector(openLicense), key: "", modifiers: []))
+        licenseInfoItem = licenseInfo
         menu.addItem(NSMenuItem.separator())
         menu.addItem(menuItem("设置…", action: #selector(openSettings), key: ",", modifiers: [.command]))
         menu.addItem(menuItem("测试连接", action: #selector(testConnection), key: "", modifiers: []))
@@ -101,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func captureAndAnswer() {
         guard !overlay.isActive else { return }
+        guard ensureLicense() else { return }
         guard ensureScreenRecordingPermission() else { return }
         NSApp.activate(ignoringOtherApps: true)
         overlay.begin { [weak self] region in
@@ -111,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func answerFromClipboard() {
+        guard ensureLicense() else { return }
         let text = NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !text.isEmpty else {
@@ -152,13 +174,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showAbout() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
         showAlert(title: "Screen Q&A \(version)",
-                  message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。答题通过 DSH 的 screen-qa 本地桥复用已登录的 DeepSeek 账号模型，或使用你自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。")
+                  message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。答题通过 DSH 的 screen-qa 本地桥复用已登录的 DeepSeek 账号模型，或使用你自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。\n\n授权：一机一码，首次打开享 7 天试用，可在菜单栏「授权…」中查看机器码并激活。提示词与答案仅在本机与 DeepSeek 服务之间传输。")
     }
 
     @objc func quit() {
         NSApp.terminate(nil)
+    }
+
+    // MARK: - License
+
+    @objc func openLicense() {
+        LicenseWindowController.shared.show()
+    }
+
+    private func refreshLicenseMenu() {
+        let status = LicenseManager.shared.status()
+        licenseInfoItem?.title = "授权状态：" + status.summary
+    }
+
+    /// Gate for every answering entry point: trial or a valid license is required.
+    @discardableResult
+    private func ensureLicense() -> Bool {
+        let status = LicenseManager.shared.status()
+        if status.isUsable {
+            refreshLicenseMenu()
+            return true
+        }
+        ProgressHUD.shared.hide()
+        LicenseWindowController.shared.show()
+        let alert = NSAlert()
+        alert.messageText = "需要授权"
+        alert.informativeText = status.summary + "\n\n在「授权」窗口中复制机器码并填写授权码，激活后即可继续使用。"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+        return false
     }
 
     // MARK: - Screen recording permission

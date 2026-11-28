@@ -237,8 +237,8 @@ final class HeaderCard: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var titleLabel: NSTextField!
-    private var subtitleLabel: NSTextField!
+    private(set) var titleLabel: NSTextField!
+    private(set) var subtitleLabel: NSTextField!
     private var iconView: NSImageView!
 
     override func layout() {

@@ -12,6 +12,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var modelField: NSTextField!
     private var samplesField: NSTextField!
     private var autoCopyCheck: NSButton!
+    private var autoUpdateCheck: NSButton!
     private var statusLabel: NSTextField!
 
     private let width: CGFloat = 560
@@ -117,14 +118,21 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         // 体验
         let optionsCard = CardView(colors: [Theme.card, Theme.card])
-        optionsCard.frame = NSRect(x: 20, y: height - 532, width: width - 40, height: 50)
+        optionsCard.frame = NSRect(x: 20, y: height - 560, width: width - 40, height: 78)
         content.addSubview(optionsCard)
         autoCopyCheck = NSButton(checkboxWithTitle: "答完自动复制答案到剪贴板",
                                  target: nil, action: nil)
         autoCopyCheck.font = Theme.font(12, .regular)
         autoCopyCheck.contentTintColor = Theme.accent
-        autoCopyCheck.frame = NSRect(x: 16, y: 15, width: 320, height: 20)
+        autoCopyCheck.frame = NSRect(x: 16, y: 44, width: 340, height: 20)
         optionsCard.addSubview(autoCopyCheck)
+
+        autoUpdateCheck = NSButton(checkboxWithTitle: "每天自动检查更新（有新版时提示）",
+                                   target: nil, action: nil)
+        autoUpdateCheck.font = Theme.font(12, .regular)
+        autoUpdateCheck.contentTintColor = Theme.accent
+        autoUpdateCheck.frame = NSRect(x: 16, y: 16, width: 340, height: 20)
+        optionsCard.addSubview(autoUpdateCheck)
 
         statusLabel = Theme.label("", size: 11, color: Theme.dim)
         statusLabel.frame = NSRect(x: 22, y: 44, width: width - 200, height: 18)
@@ -160,6 +168,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         modelField.stringValue = store.model
         samplesField.stringValue = String(store.samples)
         autoCopyCheck.state = store.autoCopy ? .on : .off
+        autoUpdateCheck.state = UpdateChecker.autoCheckEnabled ? .on : .off
         statusLabel.stringValue = ""
         refreshBackendFields()
     }
@@ -178,6 +187,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             store.model = modelField.stringValue
         }
         store.autoCopy = autoCopyCheck.state == .on
+        UpdateChecker.autoCheckEnabled = autoUpdateCheck.state == .on
     }
 
     @objc private func backendChanged() {

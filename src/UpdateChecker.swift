@@ -27,6 +27,18 @@ enum UpdateChecker {
         }
     }
 
+    /// Daily automatic update checks can be turned off from Settings.
+    static var autoCheckEnabled: Bool {
+        get {
+            let defaults = UserDefaults.standard
+            if defaults.object(forKey: "autoUpdateCheck") == nil { return true }
+            return defaults.bool(forKey: "autoUpdateCheck")
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "autoUpdateCheck")
+        }
+    }
+
     static var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
     }

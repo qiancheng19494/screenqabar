@@ -7,6 +7,12 @@ func cliValue(_ args: [String], _ flag: String) -> String? {
     return args[index + 1]
 }
 
+func cliPrintJSON(_ payload: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+          let text = String(data: data, encoding: .utf8) else { return }
+    print(text)
+}
+
 func cliPrintError(_ message: String) {
     FileHandle.standardError.write(("error: " + message + "\n").data(using: .utf8)!)
 }
@@ -49,13 +55,6 @@ func runAnswerFlow(question: String) -> Int32 {
     }
 }
 
-
-func cliPrintJSON(_ payload: [String: Any]) {
-    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
-       let text = String(data: data, encoding: .utf8) {
-        print(text)
-    }
-}
 
 func cliPrintLicense(_ status: LicenseStatus) {
     var payload = status.serialized
@@ -204,6 +203,52 @@ func runCLI(args: [String]) -> Bool {
             cliPrintLicense(status)
         case .failure(let error):
             cliPrintError(error.description)
+            exit(4)
+        }
+        return true
+
+    case "--account-login":
+        guard let name = cliValue(args, "--account-login"),
+              let password = cliValue(args, "--account-password") else {
+            cliPrintError("usage: ScreenQABar --account-login <name> --account-password <password>")
+            return true
+        }
+        do {
+            let userName = try CloudAccount.shared.signIn(mode: .login, name: name, password: password)
+            cliPrintJSON(["ok": true, "name": userName])
+        } catch {
+            cliPrintError(error.localizedDescription)
+            exit(4)
+        }
+        return true
+
+    case "--account-register":
+        guard let name = cliValue(args, "--account-register"),
+              let password = cliValue(args, "--account-password") else {
+            cliPrintError("usage: ScreenQABar --account-register <name> --account-password <password>")
+            return true
+        }
+        do {
+            let userName = try CloudAccount.shared.signIn(mode: .register, name: name, password: password)
+            cliPrintJSON(["ok": true, "name": userName])
+        } catch {
+            cliPrintError(error.localizedDescription)
+            exit(4)
+        }
+        return true
+
+    case "--account-logout":
+        CloudAccount.shared.signOut()
+        cliPrintJSON(["ok": true, "signedIn": CloudAccount.shared.isSignedIn])
+        return true
+
+    case "--history":
+        let limit = Int(cliValue(args, "--limit") ?? "20") ?? 20
+        do {
+            let items = try CloudAccount.shared.fetchHistory(limit: limit)
+            cliPrintJSON(["ok": true, "count": items.count, "items": items])
+        } catch {
+            cliPrintError(error.localizedDescription)
             exit(4)
         }
         return true

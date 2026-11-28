@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyHandler: EventHandlerRef?
     private let overlay = CaptureOverlayController()
     private var licenseInfoItem: NSMenuItem?
+    private var accountInfoItem: NSMenuItem?
 
     // MARK: - Lifecycle
 
@@ -18,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         LicenseWindowController.shared.onStatusChange = { [weak self] in self?.refreshLicenseMenu() }
         refreshLicenseMenu()
+        AccountWindowController.shared.onStatusChange = { [weak self] in
+            self?.refreshAccountMenu()
+            self?.refreshAccountQuota()
+        }
+        refreshAccountMenu()
+        refreshAccountQuota()
         let license = LicenseManager.shared.status()
         appLog("license: \(license.summary)")
         if !license.isUsable {
@@ -74,7 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(licenseInfo)
         menu.addItem(menuItem("授权…", action: #selector(openLicense), key: "", modifiers: []))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(menuItem("账号…", action: #selector(openAccount), key: "", modifiers: []))
+        let accountInfo = menuItem("账号：本机匿名", action: #selector(openAccount), key: "", modifiers: [])
+        accountInfoItem = accountInfo
+        menu.addItem(accountInfo)
         menu.addItem(menuItem("答题历史…", action: #selector(openHistory), key: "", modifiers: []))
         licenseInfoItem = licenseInfo
         menu.addItem(NSMenuItem.separator())
@@ -189,7 +198,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func checkForUpdates() {
-        UpdateChecker.check()
+        UpdateChecker.checkForUpdate { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let error):
+                self.showAlert(title: "检查更新失败", message: error.localizedDescription)
+            case .success(nil):
+                self.showAlert(title: "已是最新版本",
+                               message: "当前版本 \(UpdateChecker.currentVersion) 已是最新。")
+            case .success(let release?):
+                self.offerUpdate(release)
+            }
+        }
     }
 
     /// Copies the final answer to the clipboard when auto-copy is enabled.
@@ -200,8 +220,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteboard.setString(answer.answer, forType: .string)
     }
 
+    private func offerUpdate(_ release: UpdateChecker.ReleaseInfo) {
+        let alert = NSAlert()
+        alert.messageText = "发现新版本 \(release.version)"
+        alert.informativeText = "当前版本 \(UpdateChecker.currentVersion)。\n\n可以直接下载并安装：App 会替换「应用程序」里的旧版本并自动重启。也可以去 Release 页面手动下载。"
+        alert.addButton(withTitle: "下载并安装")
+        alert.addButton(withTitle: "查看发布说明")
+        alert.addButton(withTitle: "稍后")
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            guard let dmg = release.dmgURL else {
+                if let page = release.pageURL { NSWorkspace.shared.open(page) }
+                return
+            }
+            ProgressHUD.shared.show("准备更新…")
+            UpdateChecker.install(dmg: dmg, expectedVersion: release.version, relaunch: true,
+                                  status: { text in ProgressHUD.shared.update(text) }) { [weak self] result in
+                ProgressHUD.shared.hide()
+                if case .failure(let error) = result {
+                    self?.showAlert(title: "更新失败", message: error.localizedDescription)
+                }
+            }
+        } else if response == .alertSecondButtonReturn, let page = release.pageURL {
+            NSWorkspace.shared.open(page)
+        }
+    }
+
     @objc func showAbout() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.6.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
         showAlert(title: "Screen Q&A \(version)",
                   message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。默认答题方式为「云端额度」：App 自动创建一个与本机绑定的匿名账号，经 q.wuyolo.com 的代理调用 DeepSeek，无需 DSH、无需自己的 API Key，每日有免费额度；也可在「设置」里改用 DSH 本地桥或自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。\n\n授权：一机一码，首次打开享 7 天试用，可在菜单栏「授权…」中查看机器码并激活。菜单栏「账号…」可登录服务器账号（答题记录跨设备同步），「答题历史…」查看最近 50 条云端记录。提示词与答案仅在本机与 DeepSeek 服务之间传输。")
     }
@@ -219,6 +265,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshLicenseMenu() {
         let status = LicenseManager.shared.status()
         licenseInfoItem?.title = "授权状态：" + status.summary
+    }
+
+    private func refreshAccountMenu() {
+        if let name = CloudAccount.shared.currentUserName {
+            accountInfoItem?.title = "账号：\(name)"
+        } else {
+            accountInfoItem?.title = "账号：本机匿名（未登录）"
+        }
+    }
+
+    /// Fills in today's cloud usage next to the account entry, if the server answers.
+    /// Only runs for signed-in accounts: the anonymous token lives in the Keychain and
+    /// reading it during launch could show a system Keychain prompt on every re-sign.
+    private func refreshAccountQuota() {
+        guard CloudAccount.shared.currentUserName != nil else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let details = try? CloudAccount.shared.quotaDetails(),
+                  let name = details["name"] as? String else { return }
+            let used = details["used"] as? Int ?? 0
+            let quota = details["quota"] as? Int ?? 0
+            DispatchQueue.main.async {
+                guard let self = self, CloudAccount.shared.currentUserName != nil else { return }
+                self.accountInfoItem?.title = "账号：\(name) · 今日 \(used)/\(quota)"
+            }
+        }
     }
 
     /// Gate for every answering entry point: trial or a valid license is required.

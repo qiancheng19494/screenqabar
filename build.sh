@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 ROOT="$(pwd)"
-VERSION="0.6.0"
+VERSION="0.7.0"
 APP="$ROOT/build/ScreenQABar.app"
 BIN="$APP/Contents/MacOS/ScreenQABar"
 CACHE="$ROOT/.swift-cache"

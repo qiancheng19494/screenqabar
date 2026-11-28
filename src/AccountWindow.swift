@@ -4,6 +4,8 @@ import AppKit
 final class AccountWindowController: NSObject, NSWindowDelegate {
     static let shared = AccountWindowController()
 
+    var onStatusChange: (() -> Void)?
+
     private var panel: NSPanel?
     private var signedOutView: NSView!
     private var signedInView: NSView!
@@ -48,6 +50,7 @@ final class AccountWindowController: NSObject, NSWindowDelegate {
             messageLabel.stringValue = "不登录也能用：默认使用本机匿名账号，记录只跟着这台设备。"
             messageLabel.textColor = Theme.dim
         }
+        onStatusChange?()
     }
 
     private func loadUsage() {

@@ -19,6 +19,11 @@ macOS 菜单栏小应用：框选屏幕上的任意区域 → Apple Vision 本�
 - 「检查更新…」：从 GitHub Releases 检查新版本
 - 一机一码授权：7 天全功能试用，购买授权码后在菜单栏「授权…」中激活，与本机机器码绑定
 
+## 界面
+
+0.5.0 起所有窗口统一为深色玻璃风格（与网页版登录卡一致）：渐变头部、圆角卡片、状态药丸、渐变主按钮。
+授权窗 / 设置窗 / 结果窗 / 进度 HUD 全部重做，截图见 `../preview-mac-ui/`。
+
 ## 三种答题方式
 
 | 方式 | 需要什么 | 说明 |
@@ -55,7 +60,7 @@ macOS 菜单栏小应用：框选屏幕上的任意区域 → Apple Vision 本�
 ```bash
 swift --version   # Swift 5.9+ / Xcode Command Line Tools
 cd screenqabar
-./build.sh        # 产出 build/ScreenQABar.app、ScreenQABar-0.4.0.dmg、.zip
+./build.sh        # 产出 build/ScreenQABar.app、ScreenQABar-0.5.0.dmg、.zip
 open build/ScreenQABar.app
 ```
 

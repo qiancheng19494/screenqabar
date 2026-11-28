@@ -1,178 +1,228 @@
 import AppKit
 
-final class SettingsWindowController {
+/// Preferences panel: answer backend, credentials, model options.
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     private var panel: NSPanel?
-    private var backendPopup: NSPopUpButton?
-    private var apiKeyField: NSSecureTextField?
-    private var portField: NSTextField?
-    private var modelField: NSTextField?
-    private var samplesField: NSTextField?
-    private var statusLabel: NSTextField?
-    private var hintLabel: NSTextField?
+    private var backendControl: NSSegmentedControl!
+    private var backendHint: NSTextField!
+    private var keyField: NSSecureTextField!
+    private var portField: NSTextField!
+    private var modelField: NSTextField!
+    private var samplesField: NSTextField!
+    private var autoCopyCheck: NSButton!
+    private var statusLabel: NSTextField!
 
-    private let width: CGFloat = 520
-    private let height: CGFloat = 430
+    private let width: CGFloat = 560
+    private let height: CGFloat = 640
 
     func show() {
-        DispatchQueue.main.async {
-            self.buildIfNeeded()
-            let store = SettingsStore.shared
-            if let index = QABackend.ordered.firstIndex(of: store.backend) {
-                self.backendPopup?.selectItem(at: index)
-            }
-            self.apiKeyField?.stringValue = store.apiKey
-            self.portField?.stringValue = String(store.bridgePort)
-            self.modelField?.stringValue = store.model
-            self.samplesField?.stringValue = String(store.samples)
-            self.statusLabel?.stringValue = ""
-            self.refreshBackendFields()
-            self.panel?.center()
-            self.panel?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        if panel == nil { build() }
+        loadSettings()
+        Theme.center(panel)
+        panel?.makeKeyAndOrderFront(nil)
+        panel?.makeFirstResponder(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: - UI
 
-    private func buildIfNeeded() {
-        guard panel == nil else { return }
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        panel.title = "Screen Q&A 设置"
-        panel.isFloatingPanel = true
+    private func build() {
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                            styleMask: [.titled, .closable],
+                            backing: .buffered,
+                            defer: false)
         panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
+        panel.delegate = self
+        panel.level = .floating
+        Theme.style(panel: panel, title: "Screen Q&A 设置")
         self.panel = panel
-        guard let content = panel.contentView else { return }
 
-        let backendLabel = label("答题方式", at: NSRect(x: 20, y: height - 58, width: 96, height: 18))
-        content.addSubview(backendLabel)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        content.wantsLayer = true
+        content.layer?.backgroundColor = Theme.bg.cgColor
+        panel.contentView = content
 
-        let popup = NSPopUpButton(frame: NSRect(x: 124, y: height - 62, width: 370, height: 26))
-        popup.addItems(withTitles: QABackend.ordered.map { $0.title })
-        popup.target = self
-        popup.action = #selector(backendChanged)
-        content.addSubview(popup)
-        self.backendPopup = popup
+        let header = HeaderCard(icon: "slider.horizontal.3", title: "设置",
+                                subtitle: "答题方式、模型参数与体验选项")
+        header.frame = NSRect(x: 20, y: height - 104, width: width - 40, height: 80)
+        content.addSubview(header)
 
-        content.addSubview(label("API Key", at: NSRect(x: 20, y: height - 108, width: 96, height: 18)))
-        let secure = NSSecureTextField(frame: NSRect(x: 124, y: height - 112, width: 370, height: 24))
-        secure.placeholderString = "sk-…（只用于直连 DeepSeek API 模式）"
-        content.addSubview(secure)
-        self.apiKeyField = secure
+        // 答题方式
+        let backendCard = CardView(colors: [Theme.card, Theme.cardHi])
+        backendCard.frame = NSRect(x: 20, y: height - 226, width: width - 40, height: 106)
+        content.addSubview(backendCard)
+        let backendCaption = Theme.caption("答题方式")
+        backendCaption.frame = NSRect(x: 16, y: 82, width: 200, height: 16)
+        backendCard.addSubview(backendCaption)
+        let segmentTitles = ["云端额度", "DSH 桥", "API Key"]
+        backendControl = NSSegmentedControl(labels: segmentTitles,
+                                            trackingMode: .selectOne,
+                                            target: self,
+                                            action: #selector(backendChanged))
+        backendControl.segmentStyle = .rounded
+        backendControl.appearance = NSAppearance(named: .darkAqua)
+        backendControl.font = Theme.font(11.5, .medium)
+        backendControl.frame = NSRect(x: 16, y: 48, width: backendCard.bounds.width - 32, height: 28)
+        backendCard.addSubview(backendControl)
+        backendHint = Theme.label("", size: 11, color: Theme.dim)
+        backendHint.frame = NSRect(x: 16, y: 20, width: backendCard.bounds.width - 32, height: 18)
+        backendCard.addSubview(backendHint)
 
-        content.addSubview(label("本地桥端口", at: NSRect(x: 20, y: height - 154, width: 96, height: 18)))
-        let port = NSTextField(frame: NSRect(x: 124, y: height - 158, width: 120, height: 24))
-        port.placeholderString = "53410"
-        content.addSubview(port)
-        self.portField = port
+        // API Key
+        let keyCard = CardView(colors: [Theme.card, Theme.card])
+        keyCard.frame = NSRect(x: 20, y: height - 318, width: width - 40, height: 82)
+        content.addSubview(keyCard)
+        let keyCaption = Theme.caption("DeepSeek API Key")
+        keyCaption.frame = NSRect(x: 16, y: 58, width: 300, height: 16)
+        keyCard.addSubview(keyCaption)
+        keyField = Theme.textField("sk-…", secure: true) as? NSSecureTextField
+        keyField.frame = NSRect(x: 16, y: 14, width: keyCard.bounds.width - 32, height: 26)
+        keyCard.addSubview(keyField)
 
-        content.addSubview(label("模型", at: NSRect(x: 20, y: height - 200, width: 96, height: 18)))
-        let model = NSTextField(frame: NSRect(x: 124, y: height - 204, width: 220, height: 24))
-        model.placeholderString = "deepseek-chat"
-        content.addSubview(model)
-        self.modelField = model
+        // 本地桥端口
+        let bridgeCard = CardView(colors: [Theme.card, Theme.card])
+        bridgeCard.frame = NSRect(x: 20, y: height - 396, width: width - 40, height: 70)
+        content.addSubview(bridgeCard)
+        let portCaption = Theme.caption("DSH 本地桥端口")
+        portCaption.frame = NSRect(x: 16, y: 46, width: 300, height: 16)
+        bridgeCard.addSubview(portCaption)
+        portField = Theme.textField("53410")
+        portField.frame = NSRect(x: 16, y: 12, width: 120, height: 26)
+        bridgeCard.addSubview(portField)
+        let portHint = Theme.label("由 dsh-screen-qa 插件提供，默认 53410", size: 11, color: Theme.faint)
+        portHint.frame = NSRect(x: 148, y: 17, width: bridgeCard.bounds.width - 164, height: 16)
+        bridgeCard.addSubview(portHint)
 
-        content.addSubview(label("采样次数", at: NSRect(x: 20, y: height - 246, width: 96, height: 18)))
-        let samples = NSTextField(frame: NSRect(x: 124, y: height - 250, width: 80, height: 24))
-        content.addSubview(samples)
-        self.samplesField = samples
+        // 模型与采样
+        let modelCard = CardView(colors: [Theme.card, Theme.cardHi])
+        modelCard.frame = NSRect(x: 20, y: height - 476, width: width - 40, height: 72)
+        content.addSubview(modelCard)
+        let modelCaption = Theme.caption("模型")
+        modelCaption.frame = NSRect(x: 16, y: 50, width: 120, height: 16)
+        modelCard.addSubview(modelCaption)
+        modelField = Theme.textField("deepseek-chat")
+        modelField.frame = NSRect(x: 16, y: 14, width: 260, height: 26)
+        modelCard.addSubview(modelField)
+        let samplesCaption = Theme.caption("采样次数")
+        samplesCaption.frame = NSRect(x: 296, y: 50, width: 120, height: 16)
+        modelCard.addSubview(samplesCaption)
+        samplesField = Theme.textField("3")
+        samplesField.frame = NSRect(x: 296, y: 14, width: 80, height: 26)
+        modelCard.addSubview(samplesField)
+        let samplesHint = Theme.label("1–9，多次采样投票更稳", size: 11, color: Theme.faint)
+        samplesHint.frame = NSRect(x: 388, y: 19, width: modelCard.bounds.width - 404, height: 16)
+        modelCard.addSubview(samplesHint)
 
-        let hint = NSTextField(wrappingLabelWithString:
-            "云端额度（推荐）：App 自动创建一个与本机绑定的匿名账号，走 q.wuyolo.com 的 DeepSeek 代理答题，无需 DSH、无需自己的 API Key，每日有免费额度。\nDSH 本地桥：在 DSH 中启用 screen-qa 插件后复用已登录账号模型。\nAPI Key：题目会直接发往 api.deepseek.com，用你自己的 Key 计费。")
-        hint.frame = NSRect(x: 20, y: height - 322, width: width - 40, height: 64)
-        hint.font = NSFont.systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        content.addSubview(hint)
-        self.hintLabel = hint
+        // 体验
+        let optionsCard = CardView(colors: [Theme.card, Theme.card])
+        optionsCard.frame = NSRect(x: 20, y: height - 532, width: width - 40, height: 50)
+        content.addSubview(optionsCard)
+        autoCopyCheck = NSButton(checkboxWithTitle: "答完自动复制答案到剪贴板",
+                                 target: nil, action: nil)
+        autoCopyCheck.font = Theme.font(12, .regular)
+        autoCopyCheck.contentTintColor = Theme.accent
+        autoCopyCheck.frame = NSRect(x: 16, y: 15, width: 320, height: 20)
+        optionsCard.addSubview(autoCopyCheck)
 
-        let status = NSTextField(labelWithString: "")
-        status.frame = NSRect(x: 20, y: 52, width: width - 40, height: 18)
-        status.font = NSFont.systemFont(ofSize: 11)
-        status.textColor = .secondaryLabelColor
-        content.addSubview(status)
-        self.statusLabel = status
+        statusLabel = Theme.label("", size: 11, color: Theme.dim)
+        statusLabel.frame = NSRect(x: 22, y: 44, width: width - 200, height: 18)
+        content.addSubview(statusLabel)
 
-        let testButton = NSButton(title: "测试连接", target: self, action: #selector(testConnection))
-        testButton.frame = NSRect(x: width - 300, y: 18, width: 84, height: 30)
-        testButton.bezelStyle = .rounded
+        let testButton = GradientButton(title: "测试连接", style: .ghost, target: self,
+                                        action: #selector(testConnection))
+        testButton.frame = NSRect(x: width - 300, y: 16, width: 92, height: 30)
         content.addSubview(testButton)
-
-        let saveButton = NSButton(title: "保存", target: self, action: #selector(saveSettings))
-        saveButton.frame = NSRect(x: width - 206, y: 18, width: 84, height: 30)
-        saveButton.bezelStyle = .rounded
+        let saveButton = GradientButton(title: "保存", style: .primary, target: self,
+                                        action: #selector(saveSettings))
+        saveButton.frame = NSRect(x: width - 200, y: 16, width: 84, height: 30)
         saveButton.keyEquivalent = "\r"
         content.addSubview(saveButton)
-
-        let closeButton = NSButton(title: "关闭", target: self, action: #selector(closePanel))
-        closeButton.frame = NSRect(x: width - 112, y: 18, width: 84, height: 30)
-        closeButton.bezelStyle = .rounded
+        let closeButton = GradientButton(title: "关闭", style: .ghost, target: self,
+                                         action: #selector(closePanel))
+        closeButton.frame = NSRect(x: width - 108, y: 16, width: 84, height: 30)
         content.addSubview(closeButton)
     }
 
-    private func label(_ text: String, at frame: NSRect) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.frame = frame
-        field.alignment = .right
-        field.font = NSFont.systemFont(ofSize: 12)
-        return field
+    // MARK: - State
+
+    private var selectedBackend: QABackend {
+        let index = max(0, min(QABackend.ordered.count - 1, backendControl.selectedSegment))
+        return QABackend.ordered[index]
     }
 
-    // MARK: - Actions
+    private func loadSettings() {
+        let store = SettingsStore.shared
+        backendControl.selectedSegment = QABackend.ordered.firstIndex(of: store.backend) ?? 0
+        keyField.stringValue = store.apiKey
+        portField.stringValue = String(store.bridgePort)
+        modelField.stringValue = store.model
+        samplesField.stringValue = String(store.samples)
+        autoCopyCheck.state = store.autoCopy ? .on : .off
+        statusLabel.stringValue = ""
+        refreshBackendFields()
+    }
+
+    private func applySettings() {
+        let store = SettingsStore.shared
+        store.backend = selectedBackend
+        store.apiKey = keyField.stringValue
+        if let port = Int(portField.stringValue), (1024...65535).contains(port) {
+            store.bridgePort = port
+        }
+        if let samples = Int(samplesField.stringValue) {
+            store.samples = max(1, min(9, samples))
+        }
+        if !modelField.stringValue.isEmpty {
+            store.model = modelField.stringValue
+        }
+        store.autoCopy = autoCopyCheck.state == .on
+    }
 
     @objc private func backendChanged() {
         refreshBackendFields()
     }
 
-    private var selectedBackend: QABackend {
-        let index = backendPopup?.indexOfSelectedItem ?? 0
-        guard index >= 0, index < QABackend.ordered.count else { return .cloud }
-        return QABackend.ordered[index]
-    }
-
     private func refreshBackendFields() {
-        let backend = selectedBackend
-        apiKeyField?.isEnabled = (backend == .apiKey)
-        portField?.isEnabled = (backend == .bridge)
+        switch selectedBackend {
+        case .cloud:
+            backendHint.stringValue = "免 Key：自动用本机匿名账号走云端额度（每日 30 万 tokens）。"
+            keyField.isEnabled = false
+            portField.isEnabled = false
+        case .bridge:
+            backendHint.stringValue = "复用 DSH 里 dsh-screen-qa 插件的本地桥，零配置、走 DSH 账号模型。"
+            keyField.isEnabled = false
+            portField.isEnabled = true
+        case .apiKey:
+            backendHint.stringValue = "直连 DeepSeek 官方接口，需要有效 API Key（仅存本机钥匙串）。"
+            keyField.isEnabled = true
+            portField.isEnabled = false
+        }
+        keyField.alphaValue = keyField.isEnabled ? 1 : 0.5
+        portField.alphaValue = portField.isEnabled ? 1 : 0.5
     }
 
     @objc private func saveSettings() {
-        let store = SettingsStore.shared
-        store.backend = selectedBackend
-        if let portText = portField?.stringValue, let port = Int(portText), port > 0 {
-            store.bridgePort = port
-        }
-        let model = modelField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !model.isEmpty { store.model = model }
-        if let samplesText = samplesField?.stringValue, let samples = Int(samplesText) {
-            store.samples = samples
-        }
-        store.apiKey = apiKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        statusLabel?.stringValue = "已保存"
-        statusLabel?.textColor = .secondaryLabelColor
+        applySettings()
+        statusLabel.stringValue = "已保存 · 下次答题生效"
+        statusLabel.textColor = Theme.green
     }
 
     @objc private func testConnection() {
-        saveSettings()
-        statusLabel?.stringValue = "正在测试…"
-        statusLabel?.textColor = .secondaryLabelColor
-
-        AnswerClient.shared.testCurrentBackend { result in
+        applySettings()
+        statusLabel.stringValue = "正在测试…"
+        statusLabel.textColor = Theme.dim
+        AnswerClient.shared.testCurrentBackend { [weak self] result in
             DispatchQueue.main.async {
+                guard let self = self else { return }
                 switch result {
-                case .success(let info):
-                    self.statusLabel?.stringValue = "✓ \(info)"
-                    self.statusLabel?.textColor = .systemGreen
+                case .success(let message):
+                    self.statusLabel.stringValue = message
+                    self.statusLabel.textColor = Theme.green
                 case .failure(let error):
-                    self.statusLabel?.stringValue = "✗ \(error.localizedDescription)"
-                    self.statusLabel?.textColor = .systemRed
+                    self.statusLabel.stringValue = error.localizedDescription
+                    self.statusLabel.textColor = Theme.red
                 }
             }
         }
@@ -180,5 +230,10 @@ final class SettingsWindowController {
 
     @objc private func closePanel() {
         panel?.orderOut(nil)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil)
+        return false
     }
 }

@@ -12,12 +12,14 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
     private var reasoningView: NSTextView?
     private var sourceLabel: NSTextField?
     private var currentAnswer: String = ""
+    private var currentQuestion: String = ""
 
     private let width: CGFloat = 620
     private let height: CGFloat = 580
 
     func show(question: String, result: AnswerResult) {
         if panel == nil { build() }
+        currentQuestion = question
         questionLabel?.stringValue = question.isEmpty ? "（未提供题目）" : question
         answerLabel?.stringValue = result.answer.isEmpty ? "—" : result.answer
         currentAnswer = result.answer
@@ -151,6 +153,12 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
         self.reasoningView = textView
 
         // 按钮
+        let followButton = GradientButton(title: "追问", style: .ghost, target: self,
+                                          action: #selector(openFollowUp))
+        followButton.frame = NSRect(x: width - 336, y: 22, width: 88, height: 32)
+        followButton.autoresizingMask = [.minXMargin]
+        content.addSubview(followButton)
+
         let copyButton = GradientButton(title: "复制答案", style: .primary, target: self,
                                         action: #selector(copyAnswer))
         copyButton.frame = NSRect(x: width - 240, y: 22, width: 96, height: 32)
@@ -164,6 +172,10 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func openFollowUp() {
+        FollowUpWindowController.shared.show(question: currentQuestion, answer: currentAnswer)
+    }
 
     @objc private func copyAnswer() {
         NSPasteboard.general.clearContents()

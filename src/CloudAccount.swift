@@ -16,6 +16,7 @@ final class CloudAccount {
         case registerFailed(String)
         case invalidResponse
         case accountExpired(String)
+        case followUpFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -26,6 +27,8 @@ final class CloudAccount {
             case .invalidResponse:
                 return "云端服务器返回了无法解析的内容"
             case .accountExpired(let reason):
+                return reason
+            case .followUpFailed(let reason):
                 return reason
             }
         }
@@ -153,6 +156,27 @@ final class CloudAccount {
             throw CloudError.invalidResponse
         }
         return items
+    }
+
+    /// 追问讲解：把学生的追加问题发给服务端，返回老师的补充解释。
+    func followUp(question: String, answer: String, text: String,
+                  model: String = "deepseek-chat") throws -> String {
+        let token = try self.token()
+        let body: [String: Any] = [
+            "question": question,
+            "answer": answer,
+            "text": text,
+            "model": model,
+        ]
+        let (code, object) = httpJSON(method: "POST", path: "/api/followup", bearer: token, body: body)
+        guard code == 200 else {
+            if code == 401 { throw CloudError.accountExpired("登录已过期，请重试") }
+            let reason = object?["error"] as? String ?? "追问失败（HTTP \(code)）"
+            throw CloudError.followUpFailed(reason)
+        }
+        let reply = (object?["answer"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reply.isEmpty else { throw CloudError.followUpFailed("老师这次没有给出内容，再问一次试试") }
+        return reply
     }
 
     /// Human readable quota summary for the settings window / CLI tests.

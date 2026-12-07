@@ -283,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showAbout() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.0"
         showAlert(title: "Screen Q&A \(version)",
                   message: "菜单栏截屏答题工具：⌃⌥Q 框选题目 → 屏幕 OCR → DeepSeek 多采样投票作答。\n\nOCR 使用 Apple Vision（本机，不上传图片）。默认答题方式为「云端额度」：App 自动创建一个与本机绑定的匿名账号，经 q.wuyolo.com 的代理调用 DeepSeek，无需 DSH、无需自己的 API Key，每日有免费额度；也可在「设置」里改用 DSH 本地桥或自己的 API Key。\n\n题目文本会发送到 DeepSeek 模型服务用于作答。\n\n授权：一机一码，首次打开享 7 天试用，可在菜单栏「授权…」中查看机器码并激活。菜单栏「账号…」可登录服务器账号（答题记录跨设备同步），「答题历史…」查看最近 50 条云端记录（支持搜索与导出 CSV）。每次更新后可在「检查更新…」里下载安装，默认每天自动检查一次新版本。提示词与答案仅在本机与 DeepSeek 服务之间传输。")
     }

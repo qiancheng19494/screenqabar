@@ -57,7 +57,11 @@ final class CloudAccount {
     func token(forceRefresh: Bool = false) throws -> String {
         if let preview = Self.previewToken { return preview }
         if let userName = currentUserName {
+            if !forceRefresh, let cached = readUserTokenFile(), !cached.isEmpty {
+                return cached
+            }
             if !forceRefresh, let cached = readKeychain(userTokenAccount), !cached.isEmpty {
+                writeUserTokenFile(cached)
                 return cached
             }
             if let password = readKeychain(userPasswordAccount),
@@ -101,6 +105,7 @@ final class CloudAccount {
         deleteKeychain(tokenAccount)
         if currentUserName != nil {
             deleteKeychain(userTokenAccount)
+            deleteUserTokenFile()
         }
     }
 
@@ -113,7 +118,7 @@ final class CloudAccount {
     }
 
     var isSignedIn: Bool {
-        currentUserName != nil && (Self.previewToken != nil || readKeychain(userTokenAccount) != nil)
+        currentUserName != nil && (Self.previewToken != nil || readUserTokenFile() != nil || readKeychain(userTokenAccount) != nil)
     }
 
     enum SignInMode: String {
@@ -133,6 +138,7 @@ final class CloudAccount {
         if code == 200, let token = object?["token"] as? String, !token.isEmpty {
             writeKeychain(password, account: userPasswordAccount)
             writeKeychain(token, account: userTokenAccount)
+            writeUserTokenFile(token)
             defaults.set(trimmed, forKey: userNameDefaultsKey)
             return trimmed
         }
@@ -144,6 +150,7 @@ final class CloudAccount {
         defaults.removeObject(forKey: userNameDefaultsKey)
         deleteKeychain(userTokenAccount)
         deleteKeychain(userPasswordAccount)
+        deleteUserTokenFile()
     }
 
     /// Recent answer history stored on the server (works for both account types).
@@ -333,6 +340,35 @@ final class CloudAccount {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+    }
+
+    // MARK: - Token file (avoids Keychain prompts after ad-hoc re-signing)
+
+    private var userTokenURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("ScreenQABar/user-token")
+    }
+
+    private func readUserTokenFile() -> String? {
+        guard let text = try? String(contentsOf: userTokenURL, encoding: .utf8) else { return nil }
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
+    private func writeUserTokenFile(_ token: String) {
+        do {
+            try FileManager.default.createDirectory(at: userTokenURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try token.write(to: userTokenURL, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: userTokenURL.path)
+        } catch {
+            NSLog("ScreenQABar: failed to save user token: \(error)")
+        }
+    }
+
+    private func deleteUserTokenFile() {
+        try? FileManager.default.removeItem(at: userTokenURL)
     }
 
     private func readKeychain(_ account: String) -> String? {

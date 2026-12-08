@@ -13,6 +13,8 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
     private var sourceLabel: NSTextField?
     private var currentAnswer: String = ""
     private var currentQuestion: String = ""
+    /// Called after the panel closes when the user wants to solve another question.
+    var onNextQuestion: (() -> Void)?
 
     private let width: CGFloat = 620
     private let height: CGFloat = 580
@@ -153,6 +155,11 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
         self.reasoningView = textView
 
         // 按钮
+        let nextButton = GradientButton(title: "再截一题", style: .ghost, target: self,
+                                        action: #selector(nextQuestion))
+        nextButton.frame = NSRect(x: 26, y: 22, width: 100, height: 32)
+        content.addSubview(nextButton)
+
         let followButton = GradientButton(title: "追问", style: .ghost, target: self,
                                           action: #selector(openFollowUp))
         followButton.frame = NSRect(x: width - 336, y: 22, width: 88, height: 32)
@@ -172,6 +179,11 @@ final class ResultWindowController: NSObject, NSWindowDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func nextQuestion() {
+        panel?.orderOut(nil)
+        onNextQuestion?()
+    }
 
     @objc private func openFollowUp() {
         FollowUpWindowController.shared.show(question: currentQuestion, answer: currentAnswer)

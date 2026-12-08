@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appLog("launched; screenRecordingPermission=\(CGPreflightScreenCaptureAccess())")
         requestScreenRecordingPermissionIfNeeded()
 
+        ResultWindowController.shared.onNextQuestion = { [weak self] in self?.captureAndAnswer() }
         LicenseWindowController.shared.onStatusChange = { [weak self] in self?.refreshLicenseMenu() }
         refreshLicenseMenu()
         AccountWindowController.shared.onStatusChange = { [weak self] in

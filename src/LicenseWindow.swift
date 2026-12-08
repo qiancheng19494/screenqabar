@@ -29,6 +29,10 @@ final class LicenseWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func hide() {
+        panel?.orderOut(nil)
+    }
+
     func refresh() {
         guard panel != nil else { return }
         let manager = LicenseManager.shared

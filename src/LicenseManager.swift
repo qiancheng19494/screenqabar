@@ -115,6 +115,19 @@ final class LicenseManager {
         }
     }
 
+    /// Installs a server-issued owner ticket after local signature + machine checks.
+    @discardableResult
+    func adoptOwnerTicket(_ ticket: String, machine: String) -> Bool {
+        guard let verified = try? LicenseTicket.verify(ticket, machine: machine) else { return false }
+        state.key = "owner"
+        state.machine = machine
+        state.ticket = ticket
+        state.expiresAt = verified.expiresAt
+        state.lastOK = Date().timeIntervalSince1970
+        save()
+        return true
+    }
+
     // MARK: - Status
 
     /// Offline-first status, same ordering as the Windows client.
@@ -133,6 +146,10 @@ final class LicenseManager {
             }
             do {
                 let ticket = try LicenseTicket.verify(state.ticket, machine: machine)
+                // Owner tickets carry no expiry: perpetual local pass, no server re-check.
+                if ticket.expiresAt <= 0 {
+                    return .licensed(daysLeft: 0, offline: false)
+                }
                 if ticket.expiresAt > 0 && ticket.expiresAt < now {
                     return .blocked(reason: "授权已到期（机器码 \(machine)）")
                 }

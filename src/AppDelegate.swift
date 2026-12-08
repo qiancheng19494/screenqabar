@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 LicenseWindowController.shared.show()
             }
         }
+        refreshOwnerLicense(wasBlocked: !license.isUsable)
     }
 
     private func appLog(_ message: String) {
@@ -296,6 +297,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openLicense() {
         LicenseWindowController.shared.show()
+    }
+
+    /// Signed-in owner/admin accounts get a server-signed ticket, so the gate never blocks them.
+    private func refreshOwnerLicense(wasBlocked: Bool) {
+        guard CloudAccount.shared.currentUserName != nil else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let machine = LicenseManager.shared.machineCode
+            guard let ticket = try? CloudAccount.shared.ownerTicket(machine: machine) else { return }
+            guard LicenseManager.shared.adoptOwnerTicket(ticket, machine: machine) else { return }
+            DispatchQueue.main.async {
+                self?.refreshLicenseMenu()
+                if wasBlocked { LicenseWindowController.shared.hide() }
+            }
+        }
     }
 
     private func refreshLicenseMenu() {

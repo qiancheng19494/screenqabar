@@ -179,6 +179,17 @@ final class CloudAccount {
         return reply
     }
 
+    /// Owner/admin accounts can obtain a machine-bound license ticket without a key.
+    /// Returns nil when the signed-in account is not an owner/admin (HTTP 403).
+    func ownerTicket(machine: String) throws -> String? {
+        let token = try self.token()
+        let (code, object) = httpJSON(method: "POST", path: "/api/owner/ticket",
+                                      bearer: token, body: ["machine": machine])
+        if code == 403 { return nil }
+        guard code == 200 else { throw CloudError.invalidResponse }
+        return object?["ticket"] as? String
+    }
+
     /// Human readable quota summary for the settings window / CLI tests.
     func quotaSummary(forceRefresh: Bool = true) throws -> String {
         let details = try quotaDetails(forceRefresh: forceRefresh)

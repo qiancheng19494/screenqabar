@@ -48,8 +48,14 @@ render 512  "icon_512x512.png"
 render 1024 "icon_512x512@2x.png"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
-echo "==> codesigning (ad-hoc)"
-codesign --force --deep --sign - "$APP" >/dev/null
+IDENTITY="${SQA_SIGN_IDENTITY:-Screen QABar Dev}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$IDENTITY"; then
+  echo "==> codesigning ($IDENTITY)"
+  codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null
+else
+  echo "==> codesigning (ad-hoc)"
+  codesign --force --deep --sign - "$APP" >/dev/null
+fi
 codesign --verify --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
 
 echo "==> packaging"

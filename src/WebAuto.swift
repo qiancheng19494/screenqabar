@@ -21,11 +21,15 @@ final class WebAuto {
 
     /// 尝试在网页上作答。回调 handled = 是否已点击提交（或至少点中选项）。
     func engage(fill: String, answer: String, completion: @escaping (Bool) -> Void) {
-        guard AXIsProcessTrusted() else { completion(false); return }
-        guard let app = NSWorkspace.shared.frontmostApplication,
+        let trusted = AXIsProcessTrusted()
+        let front = NSWorkspace.shared.frontmostApplication
+        let win = focusedWindow()
+        log("web: engage trusted=\(trusted) front=\(front?.bundleIdentifier ?? "nil") window=\(win != nil)")
+        guard trusted else { completion(false); return }
+        guard let app = front,
               let bid = app.bundleIdentifier,
               browserIDs.contains(bid),
-              let window = focusedWindow() else {
+              let window = win else {
             completion(false)
             return
         }

@@ -21,7 +21,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private var lastAnswer = ""
 
     private let width: CGFloat = 460
-    private let height: CGFloat = 720
+    private let height: CGFloat = 660
 
     func show() {
         NSLog("SQA dashboard show begin")
@@ -46,6 +46,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         Theme.style(panel: panel, title: "屏幕问答")
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.level = .floating
+        panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
         panel.delegate = self
         panel.backgroundColor = Theme.bg
@@ -146,9 +147,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         autoRow.orientation = .horizontal
         autoRow.alignment = .centerY
         autoRow.spacing = 8
-        let sw = NSButton(checkboxWithTitle: "自动答题（新题自动作答并提交）",
+        let sw = NSButton(checkboxWithTitle: "自动答题（自动提交）",
                           target: self, action: #selector(toggleAuto))
         sw.font = Theme.font(12)
+        sw.lineBreakMode = .byTruncatingTail
+        sw.widthAnchor.constraint(lessThanOrEqualToConstant: 388).isActive = true
         sw.contentTintColor = Theme.accent
         autoSwitch = sw
         autoRow.addArrangedSubview(sw)
@@ -177,7 +180,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         let history = GradientButton(title: "答题历史", style: .ghost, target: self, action: #selector(openHistory))
         history.widthAnchor.constraint(equalToConstant: 110).isActive = true
         history.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        let hint = Theme.label("⌃⌥Q 快捷键可框选任意题目", size: 10.5, color: Theme.faint)
+        let hint = Theme.label("⌃⌥Q 框选题目", size: 10.5, color: Theme.faint)
         row.addArrangedSubview(clip)
         row.addArrangedSubview(history)
         row.addArrangedSubview(hint)
@@ -206,12 +209,14 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                                 size: 12, color: Theme.faint)
         empty.maximumNumberOfLines = 2
         empty.lineBreakMode = .byWordWrapping
+        empty.preferredMaxLayoutWidth = 388
         emptyLabel = empty
         stack.addArrangedSubview(empty)
 
         let question = Theme.label("", size: 12, color: Theme.dim)
         question.maximumNumberOfLines = 2
         question.lineBreakMode = .byTruncatingTail
+        question.preferredMaxLayoutWidth = 388
         question.isHidden = true
         questionLabel = question
         stack.addArrangedSubview(question)

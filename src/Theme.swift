@@ -176,6 +176,11 @@ final class PillView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var intrinsicContentSize: NSSize {
+        let size = label.intrinsicContentSize
+        return NSSize(width: size.width + 22, height: 20)
+    }
+
     func set(text: String, color: NSColor) {
         label.stringValue = text
         label.textColor = color

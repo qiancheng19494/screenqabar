@@ -33,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         refreshAccountMenu()
         refreshAccountQuota()
+        DashboardWindowController.shared.onCapture = { [weak self] in self?.captureAndAnswer() }
+        DashboardWindowController.shared.onClipboard = { [weak self] in self?.answerFromClipboard() }
+        DashboardWindowController.shared.show()
+        NotificationCenter.default.addObserver(forName: .sqaCheckUpdate, object: nil, queue: .main) { [weak self] _ in
+            self?.checkForUpdates()
+        }
         scheduleAutoUpdateChecks()
         let license = LicenseManager.shared.status()
         appLog("license: \(license.summary)")
@@ -85,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
+        menu.addItem(menuItem("主界面…", action: #selector(openDashboard), key: "0", modifiers: [.command]))
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(menuItem("截屏答题", action: #selector(captureAndAnswer), key: "q", modifiers: [.control, .option]))
         let auto = menuItem("自动答题（全自动）", action: #selector(toggleAutoSolver), key: "", modifiers: [])
         auto.state = AutoSolver.shared.isEnabled ? .on : .off
@@ -166,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let enable = !AutoSolver.shared.isEnabled
         AutoSolver.shared.setEnabled(enable)
         autoMenuItem?.state = enable ? .on : .off
+        DashboardWindowController.shared.refresh()
         appLog("auto: enabled=\(enable)")
         guard enable else { return }
         _ = ensureScreenRecordingPermission()
@@ -193,12 +202,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success(let answer):
                     self?.copyAnswerIfNeeded(answer)
+                    DashboardWindowController.shared.update(question: text, result: answer)
                     ResultWindowController.shared.show(question: text, result: answer)
                 case .failure(let error):
                     self?.showAlert(title: "答题失败", message: error.localizedDescription)
                 }
             }
         }
+    }
+
+    @objc func openDashboard() {
+        DashboardWindowController.shared.show()
     }
 
     @objc func openAccount() {
@@ -442,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         switch result {
                         case .success(let answer):
                             self.copyAnswerIfNeeded(answer)
+                            DashboardWindowController.shared.update(question: text, result: answer)
                             ResultWindowController.shared.show(question: text, result: answer)
                         case .failure(let error):
                             self.showAlert(title: "答题失败", message: error.localizedDescription)

@@ -37,7 +37,11 @@ final class AutoSolver {
         let t = Timer(timeInterval: tickInterval, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        log("auto: started")
+        if !AXIsProcessTrusted() {
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        log("auto: started ax=\(AXIsProcessTrusted())")
     }
 
     func stop() {
@@ -62,9 +66,18 @@ final class AutoSolver {
 
     private func tick() {
         guard !busy, Date().timeIntervalSince(lastActionAt) > cooldown else { return }
-        // 不要对自己窗口作答
-        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-           front == Bundle.main.bundleIdentifier { return }
+        // 只在浏览器窗口里作答：避免对着聊天/设置等窗口乱识别、乱粘贴
+        let browsers: Set<String> = [
+            "com.apple.Safari",
+            "com.apple.SafariTechnologyPreview",
+            "com.google.Chrome",
+            "com.google.Chrome.canary",
+            "com.microsoft.edgemac",
+            "com.microsoft.edgemac.Dev",
+            "org.mozilla.firefox",
+        ]
+        guard let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              browsers.contains(front) else { return }
 
         guard let image = CGDisplayCreateImage(CGMainDisplayID()),
               let hash = signature(image) else { return }
@@ -143,15 +156,25 @@ final class AutoSolver {
         board.setString(fill, forType: .string)
         NSSound(named: "Glass")?.play()
 
-        let filled = fillFocusedField(fill)
-        if filled {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                let submitted = self?.pressSubmitButton() ?? false
-                if !submitted { self?.pressReturn() }
-                self?.finish(status: submitted ? "自动答题：已提交" : "自动答题：已填入")
+        // 优先直接操作网页（点选项 / 填公式 / 点提交）
+        WebAuto.shared.engage(fill: fill, answer: answer.answer) { [weak self] handled in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if handled {
+                    self.finish(status: "自动答题：已在网页提交")
+                    return
+                }
+                let filled = self.fillFocusedField(fill)
+                if filled {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        let submitted = self.pressSubmitButton()
+                        if !submitted { self.pressReturn() }
+                        self.finish(status: submitted ? "自动答题：已提交" : "自动答题：已填入")
+                    }
+                } else {
+                    self.finish(status: "自动答题：答案已复制")
+                }
             }
-        } else {
-            finish(status: "自动答题：答案已复制")
         }
     }
 
@@ -184,12 +207,35 @@ final class AutoSolver {
     }
 
     private func fillFocusedField(_ text: String) -> Bool {
-        guard AXIsProcessTrusted(), let element = focusedElement(), isEditable(element) else { return false }
-        if AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
-            return true
+        guard AXIsProcessTrusted() else { return false }
+        var target = focusedElement()
+        if target == nil || !isEditable(target!) {
+            target = firstEditableInFocusedWindow()
         }
+        guard let element = target else { return false }
+        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue as CFTypeRef)
+        usleep(120_000)
         pasteViaKeyboard(text)
         return true
+    }
+
+    private func firstEditableInFocusedWindow() -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let raw = value else { return nil }
+        return firstEditable(in: (raw as! AXUIElement), depth: 0)
+    }
+
+    private func firstEditable(in element: AXUIElement, depth: Int) -> AXUIElement? {
+        guard depth < 14 else { return nil }
+        if isEditable(element) { return element }
+        if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+            for child in children {
+                if let found = firstEditable(in: child, depth: depth + 1) { return found }
+            }
+        }
+        return nil
     }
 
     private func pasteViaKeyboard(_ text: String) {
@@ -239,7 +285,7 @@ final class AutoSolver {
         let role = attribute(element, kAXRoleAttribute) as? String ?? ""
         if role == (kAXButtonRole as String),
            let title = attribute(element, kAXTitleAttribute) as? String,
-           titles.contains(title.trimmingCharacters(in: .whitespaces)) {
+           titles.contains(where: { title.range(of: $0, options: .caseInsensitive) != nil }) {
             if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return true }
         }
         if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {

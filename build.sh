@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 ROOT="$(pwd)"
-VERSION="0.10.1"
+VERSION="0.11.0"
 APP="$ROOT/build/ScreenQABar.app"
 BIN="$APP/Contents/MacOS/ScreenQABar"
 CACHE="$ROOT/.swift-cache"
@@ -53,8 +53,15 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$IDENTITY"; 
   echo "==> codesigning ($IDENTITY)"
   codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null
 else
-  echo "==> codesigning (ad-hoc)"
-  codesign --force --deep --sign - "$APP" >/dev/null
+  echo "==> codesigning (identifier-stable ad-hoc)"
+  # 固定 designated requirement：只用 bundle id，不用 cdhash。
+  # 这样每次重新编译签名后 TCC（录屏/辅助功能）授权仍然匹配，
+  # 不会每次更新 App 都重新弹权限窗口。
+  xattr -cr "$APP"
+  codesign --force --sign - \
+    --identifier com.qiancheng.screenqabar \
+    --requirements '=designated => identifier "com.qiancheng.screenqabar"' \
+    "$APP" >/dev/null
 fi
 codesign --verify --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
 

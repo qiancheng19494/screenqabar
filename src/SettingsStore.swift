@@ -78,10 +78,8 @@ final class SettingsStore {
     }
 
     var apiKey: String {
-        get { (try? keychainRead()) ?? "" }
-        set {
-            if newValue.isEmpty { try? keychainDelete() } else { try? keychainWrite(newValue) }
-        }
+        get { defaults.string(forKey: "deepseekApiKey") ?? "" }
+        set { defaults.set(newValue, forKey: "deepseekApiKey") }
     }
 
     var hasApiKey: Bool { !apiKey.isEmpty }

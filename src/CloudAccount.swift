@@ -57,36 +57,26 @@ final class CloudAccount {
     func token(forceRefresh: Bool = false) throws -> String {
         if let preview = Self.previewToken { return preview }
         if let userName = currentUserName {
-            if !forceRefresh, let cached = readUserTokenFile(), !cached.isEmpty {
+            if let cached = readUserTokenFile(), !cached.isEmpty {
                 return cached
-            }
-            if !forceRefresh, let cached = readKeychain(userTokenAccount), !cached.isEmpty {
-                writeUserTokenFile(cached)
-                return cached
-            }
-            if let password = readKeychain(userPasswordAccount),
-               let token = authToken(server: serverAddress, path: "/api/login",
-                                     name: userName, password: password) {
-                writeKeychain(token, account: userTokenAccount)
-                return token
             }
             throw CloudError.accountExpired("登录已过期，请在「账号」里重新登录")
         }
-        if !forceRefresh, let cached = readKeychain(tokenAccount), !cached.isEmpty {
+        if !forceRefresh, let cached = defaults.string(forKey: "deviceToken"), !cached.isEmpty {
             return cached
         }
         let server = serverAddress
         var name = accountName()
-        var password = readKeychain(passwordAccount) ?? Self.randomHex(32)
+        var password = defaults.string(forKey: "devicePassword") ?? Self.randomHex(32)
 
         if let token = authToken(server: server, path: "/api/login", name: name, password: password) {
-            writeKeychain(password, account: passwordAccount)
-            writeKeychain(token, account: tokenAccount)
+            defaults.set(password, forKey: "devicePassword")
+            defaults.set(token, forKey: "deviceToken")
             return token
         }
         if let token = authToken(server: server, path: "/api/register", name: name, password: password) {
-            writeKeychain(password, account: passwordAccount)
-            writeKeychain(token, account: tokenAccount)
+            defaults.set(password, forKey: "devicePassword")
+            defaults.set(token, forKey: "deviceToken")
             return token
         }
         // The stored name may exist on the server with another password (for
@@ -94,8 +84,8 @@ final class CloudAccount {
         name = newIdentityName()
         password = Self.randomHex(32)
         if let token = authToken(server: server, path: "/api/register", name: name, password: password) {
-            writeKeychain(password, account: passwordAccount)
-            writeKeychain(token, account: tokenAccount)
+            defaults.set(password, forKey: "devicePassword")
+            defaults.set(token, forKey: "deviceToken")
             return token
         }
         throw CloudError.registerFailed("\(server) 拒绝登录或注册，请稍后再试")
@@ -118,7 +108,7 @@ final class CloudAccount {
     }
 
     var isSignedIn: Bool {
-        currentUserName != nil && (Self.previewToken != nil || readUserTokenFile() != nil || readKeychain(userTokenAccount) != nil)
+        currentUserName != nil && (Self.previewToken != nil || readUserTokenFile() != nil)
     }
 
     enum SignInMode: String {
@@ -136,8 +126,6 @@ final class CloudAccount {
         let (code, object) = httpJSON(method: "POST", path: path, bearer: nil,
                                       body: ["name": trimmed, "password": password])
         if code == 200, let token = object?["token"] as? String, !token.isEmpty {
-            writeKeychain(password, account: userPasswordAccount)
-            writeKeychain(token, account: userTokenAccount)
             writeUserTokenFile(token)
             defaults.set(trimmed, forKey: userNameDefaultsKey)
             return trimmed

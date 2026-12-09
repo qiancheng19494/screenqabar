@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var accountInfoItem: NSMenuItem?
     private var updateMenuItem: NSMenuItem?
     private var updateTimer: Timer?
+    private var autoMenuItem: NSMenuItem?
 
     // MARK: - Lifecycle
 
@@ -20,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         requestScreenRecordingPermissionIfNeeded()
 
         ResultWindowController.shared.onNextQuestion = { [weak self] in self?.captureAndAnswer() }
+        AutoSolver.shared.onStatus = { [weak self] message in
+            self?.statusItem?.button?.toolTip = "Screen Q&A · \(message)"
+        }
+        if AutoSolver.shared.isEnabled { AutoSolver.shared.start() }
         LicenseWindowController.shared.onStatusChange = { [weak self] in self?.refreshLicenseMenu() }
         refreshLicenseMenu()
         AccountWindowController.shared.onStatusChange = { [weak self] in
@@ -60,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         updateTimer?.invalidate()
+        AutoSolver.shared.stop()
         if let hotKeyRef = hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         if let hotKeyHandler = hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
     }
@@ -80,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let menu = NSMenu()
         menu.addItem(menuItem("截屏答题", action: #selector(captureAndAnswer), key: "q", modifiers: [.control, .option]))
+        let auto = menuItem("自动答题（全自动）", action: #selector(toggleAutoSolver), key: "", modifiers: [])
+        auto.state = AutoSolver.shared.isEnabled ? .on : .off
+        autoMenuItem = auto
+        menu.addItem(auto)
         menu.addItem(menuItem("用剪贴板内容答题", action: #selector(answerFromClipboard), key: "", modifiers: []))
         menu.addItem(NSMenuItem.separator())
         let licenseInfo = menuItem("授权状态：加载中…", action: #selector(openLicense), key: "", modifiers: [])
@@ -149,6 +159,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             guard let region = region else { return }
             DispatchQueue.main.async { self.runRegionFlow(region: region) }
+        }
+    }
+
+    @objc func toggleAutoSolver() {
+        let enable = !AutoSolver.shared.isEnabled
+        AutoSolver.shared.setEnabled(enable)
+        autoMenuItem?.state = enable ? .on : .off
+        appLog("auto: enabled=\(enable)")
+        guard enable else { return }
+        _ = ensureScreenRecordingPermission()
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        let trusted = AXIsProcessTrustedWithOptions(options)
+        appLog("auto: accessibility=\(trusted)")
+        if !trusted {
+            showAlert(title: "还需要「辅助功能」权限",
+                      message: "自动填入和提交需要辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，把 Screen QABar 打开，然后回菜单重新开启自动答题。")
         }
     }
 

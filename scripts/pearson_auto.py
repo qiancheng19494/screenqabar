@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Pearson MyLab 自动答题（Safari + 本机 q.wuyolo.com 额度）。
-用法：python3 scripts/pearson_auto.py [--max N] [--dry]
+用法：python3 scripts/pearson_auto.py [--max N]
 每轮只读 DOM 文本（不截图），调用一次小模型，执行点选/填答/Check。
 """
 import json, os, re, subprocess, sys, time, urllib.request
 
 SERVER = "https://q.wuyolo.com/v1/chat/completions"
 TOKEN_FILE = os.path.expanduser("~/Library/Application Support/ScreenQABar/user-token")
+EMPTY_LABELS = ("enter your response here", "answer box", "enter your answer")
+
 
 def token():
     with open(TOKEN_FILE) as f:
         return f.read().strip()
 
+
 def esc(js):
     return js.replace("\\", "\\\\").replace('"', '\\"')
+
 
 def run_js(js):
     script = f'''tell application "Safari"
@@ -35,6 +39,7 @@ end tell'''
         raise RuntimeError("EMPTY_JS " + (p.stderr or "")[:200])
     return out
 
+
 STATE_JS = r'''(function(){
  var f=document.querySelectorAll('iframe');
  if(!f.length) return JSON.stringify({err:'no_iframe'});
@@ -42,17 +47,23 @@ STATE_JS = r'''(function(){
  if(!i.length) return JSON.stringify({err:'no_inner'});
  var d=i[0].contentWindow.document;
  var t=d.body.innerText.replace(/\s+/g,' ');
- var rs=Array.from(d.querySelectorAll('input[type=radio]')).map(function(r){return r.getAttribute('aria-label')||''});
- var eqs=Array.from(d.querySelectorAll('.equation.inputField')).filter(function(e){return e.offsetParent});
+ var rs=Array.from(d.querySelectorAll('input[type=radio]')).filter(function(r){return r.offsetParent;}).map(function(r){return r.getAttribute('aria-label')||'';});
+ var eqs=Array.from(d.querySelectorAll('.equation.inputField')).filter(function(e){return e.offsetParent;});
+ var labs=eqs.map(function(e){var fn=e.querySelector('input.focusNode');return fn?(fn.getAttribute('aria-label')||''):'';});
+ var emptyIdx=[];labs.forEach(function(l,idx){for(var k=0;k<3;k++){if(l===['enter your response here','answer box','enter your answer'][k]) emptyIdx.push(idx);}});
  var parts=t.match(/Part \d+ of \d+/g)||[];
  var last=parts[parts.length-1]||'';
- var idx=t.lastIndexOf(last);
- var seg=idx>=0?t.slice(idx):t.slice(0,800);
- var cut=seg.indexOf('Help me solve');
- if(cut>0) seg=seg.slice(0,cut);
+ var tc=t.indexOf('Question content area top');
+ var hs=t.indexOf('Help me solve');
+ var content=tc>=0?t.slice(tc, hs>0?hs:undefined):t;
+ var seg=content;
+ var pidx=content.lastIndexOf('Part ');
+ if(pidx>0) seg=content.slice(pidx);
+ if(last && !seg.match(/Part \d+ of \d+/)) seg=last+' '+seg;
+ if(seg.length>1800) seg=seg.slice(0,1800);
  var q=(t.match(/Question \d+[^,]*/)||[''])[0];
- return JSON.stringify({q:q,part:last,seg:seg.slice(0,1500),radios:rs.slice(-6),inputs:eqs.length,
-   btns:Array.from(d.querySelectorAll('button')).filter(function(b){return b.offsetParent}).map(function(b){return b.innerText.trim()+'/'+b.disabled}).slice(-4)});
+ return JSON.stringify({q:q,part:last,seg:seg,radios:rs,inputs:eqs.length,emptyIdx:emptyIdx,labs:labs,
+   btns:Array.from(d.querySelectorAll('button')).filter(function(b){return b.offsetParent;}).map(function(b){return b.innerText.trim()+'/'+b.disabled;}).slice(-4)});
 })()'''
 
 CLICK_JS = r'''(function(){
@@ -68,11 +79,11 @@ CLICK_JS = r'''(function(){
  return JSON.stringify({x:Math.round(w.screenX+x),y:Math.round(w.screenY+cw+y)});
 })()'''
 
-FOCUS_INPUT_JS = r'''(function(){
+FOCUS_AT_JS = r'''(function(){
  var f=document.querySelectorAll('iframe'),i=f[0].contentWindow.document.querySelectorAll('iframe');
  var d=i[0].contentWindow.document;
- var eqs=Array.from(d.querySelectorAll('.equation.inputField')).filter(function(e){return e.offsetParent});
- var e=eqs[eqs.length-%d]; if(!e) return 'NOINPUT';
+ var eqs=Array.from(d.querySelectorAll('.equation.inputField')).filter(function(e){return e.offsetParent;});
+ var e=eqs[%d]; if(!e) return 'NOINPUT';
  var fn=e.querySelector('input.focusNode'); if(!fn) return 'NONODE';
  fn.focus(); return 'ok';
 })()'''
@@ -103,10 +114,12 @@ CLICK_TEXT_JS = r'''(function(){
  b.click(); return 'ok';
 })()'''
 
+
 def click_at(x, y):
     subprocess.run(["osascript", "-e",
         f'tell application "System Events" to click at {{{int(x)}, {int(y)}}}'],
         capture_output=True, timeout=20)
+
 
 def type_text(s):
     if os.path.exists("/tmp/abc"):
@@ -115,8 +128,8 @@ def type_text(s):
         'tell application "System Events" to keystroke "{}"'.format(esc(s))],
         capture_output=True, timeout=20)
 
+
 def type_value(v):
-    # 含分数时先输入到分母，再右移出分数线，最后补右括号
     m = re.match(r"(.*?)(\d+)/(\d+)(.*)$", v)
     if m and "/" in v:
         pre, num, den, post = m.groups()
@@ -132,17 +145,19 @@ def type_value(v):
     else:
         type_text(v)
 
-def ask(stem, seg, options, nboxes):
+
+def ask(stem, seg, options, nboxes, feedback=""):
     prompt = (
-        "题目/题干：\n" + stem + "\n\n当前小问：\n" + seg + "\n\n选项：\n" + "\n".join(options) +
+        "题干：\n" + stem + "\n\n当前小问：\n" + seg + "\n\n选项：\n" + "\n".join(options) +
         f"\n\n需要填写的答案框数量：{nboxes}\n"
-        "请只输出 JSON：{\"choice\": \"B\" 或 null, \"fills\": [\"...\"]}。"
-        "choice 是选项字母；fills 按顺序填每个答案框（不需要则空数组）。"
+        + (("上一轮反馈：" + feedback + "\n") if feedback else "")
+        + "请只输出 JSON：{\"choice\": \"B\" 或 null, \"fills\": [\"...\"]}。"
+        "choice 是选项字母；fills 按答案框从左到右顺序，每个空一个值；没有选项填空数组。"
     )
     body = {
         "model": "deepseek-chat",
         "temperature": 0,
-        "max_tokens": 300,
+        "max_tokens": 350,
         "messages": [
             {"role": "system", "content": "你解答 Pearson MyLab 数学题，只输出 JSON，不要解释。"},
             {"role": "user", "content": prompt},
@@ -157,27 +172,46 @@ def ask(stem, seg, options, nboxes):
     text = re.sub(r"^```.*?\n|```$", "", text, flags=re.S).strip()
     return json.loads(text)
 
-def do_part(state):
-    seg = state["seg"]
-    opts = state["radios"]
-    nboxes = seg.count("enter your response here") or seg.count("answer box")
-    stem = state["q"] + " " + seg.split("Part")[0][:300]
-    ans = ask(stem, seg, opts, max(nboxes, 0))
-    choice = ans.get("choice")
-    fills = ans.get("fills") or []
+
+def fill_form(state, ans, feedback):
+    """点选项 + 填写空框；返回提交结果。"""
+    choice = (ans.get("choice") or "").strip().upper()
     if choice:
-        r = run_js(CLICK_JS % choice.upper())
+        r = run_js(CLICK_JS % choice)
         if r != "NOSEL":
             c = json.loads(r)
             click_at(c["x"], c["y"])
             time.sleep(0.4)
-    for i, v in enumerate(fills, 1):
-        f = run_js(FOCUS_INPUT_JS % i)
-        if f == "ok":
-            type_value(str(v))
-            time.sleep(0.2)
-    time.sleep(0.3)
+    fills = [str(x) for x in (ans.get("fills") or []) if str(x).strip()]
+    if fills:
+        idxs = state.get("emptyIdx") or []
+        if not idxs:
+            idxs = list(range(state["inputs"]))
+        # 只往空框里填，从左到右
+        for slot, v in zip(idxs, fills):
+            f = run_js(FOCUS_AT_JS % slot)
+            if f == "ok":
+                type_value(v)
+                time.sleep(0.2)
     return run_js(SUBMIT_JS)
+
+
+def do_part(state, feedback=""):
+    seg = state["seg"]
+    opts = state["radios"]
+    nboxes = len(state.get("emptyIdx") or [])
+    stem = state["q"] + " " + seg[:200]
+    ans = ask(stem, seg, opts, nboxes, feedback)
+    r = fill_form(state, ans, feedback)
+    # 还有空框没填：带着反馈再问一次，只补空
+    raw2 = run_js(STATE_JS)
+    st2 = json.loads(raw2) if raw2.startswith("{") else {"emptyIdx": []}
+    if r == "NOBTN" and st2.get("emptyIdx"):
+        ans2 = ask(stem, st2["seg"], st2["radios"], len(st2["emptyIdx"]),
+                   (feedback + " 还有空未填，请补齐。").strip())
+        r = fill_form(st2, ans2, feedback)
+    return r
+
 
 def main():
     max_parts = 30
@@ -193,11 +227,14 @@ def main():
                 run_js(CLICK_TEXT_JS % "Next question"); time.sleep(2.5); continue
             if "OK" in pre:
                 run_js(CLICK_TEXT_JS % "OK"); time.sleep(2.0); continue
-        st = json.loads(run_js(STATE_JS))
+        raw = run_js(STATE_JS)
+        if not raw.startswith("{"):
+            print("状态读取失败：", raw[:120]); return
+        st = json.loads(raw)
         if st.get("err"):
             print("ERR", st["err"]); return
-        key = (st["q"], st["part"], st["inputs"])
-        print(f"[{n}] {st['q']} {st['part']} inputs={st['inputs']} radios={len(st['radios'])}")
+        key = (st["q"], st["part"], st["inputs"], tuple(st.get("emptyIdx") or []))
+        print(f"[{n}] {st['q']} {st['part']} inputs={st['inputs']} empty={len(st.get('emptyIdx') or [])} radios={len(st['radios'])}")
         if key == last:
             print("no progress, stop"); return
         last = key
@@ -205,23 +242,23 @@ def main():
         time.sleep(2.0)
         dlg = run_js(DIALOG_JS)
         if dlg == "NONE": dlg = ""
-        print("  submit:", r, "| dialog:", dlg[:120])
+        print("  submit:", r, "| dialog:", dlg[:140])
         if "incorrect" in dlg.lower() or "not in the correct format" in dlg.lower():
             print("  retry once with feedback")
             st2 = json.loads(run_js(STATE_JS))
-            r = do_part(st2)
+            r = do_part(st2, dlg)
             time.sleep(2.0)
             dlg = run_js(DIALOG_JS)
             if dlg == "NONE": dlg = ""
-            print("  retry dialog:", dlg[:120])
+            print("  retry dialog:", dlg[:140])
         if dlg:
             if "Next question" in dlg:
                 run_js(CLICK_TEXT_JS % "Next question"); time.sleep(2.5); continue
             if "OK" in dlg:
                 run_js(CLICK_TEXT_JS % "OK"); time.sleep(2.0); continue
-        # 无对话框时也尝试推进
         run_js(SUBMIT_JS)
         time.sleep(2.0)
+
 
 if __name__ == "__main__":
     try:

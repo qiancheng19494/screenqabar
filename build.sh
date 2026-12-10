@@ -24,6 +24,7 @@ swiftc -O \
   -o "$BIN"
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp scripts/pearson_auto.py "$APP/Contents/Resources/pearson_auto.py"
 
 echo "==> rendering icon"
 mkdir -p "$ROOT/build"

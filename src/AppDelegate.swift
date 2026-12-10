@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         auto.state = AutoSolver.shared.isEnabled ? .on : .off
         autoMenuItem = auto
         menu.addItem(auto)
+        menu.addItem(menuItem("Pearson 全自动（WebJS 实验）", action: #selector(runPearsonAuto), key: "", modifiers: []))
         menu.addItem(menuItem("用剪贴板内容答题", action: #selector(answerFromClipboard), key: "", modifiers: []))
         menu.addItem(NSMenuItem.separator())
         let licenseInfo = menuItem("授权状态：加载中…", action: #selector(openLicense), key: "", modifiers: [])
@@ -129,6 +130,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.target = self
         if !modifiers.isEmpty { item.keyEquivalentModifierMask = modifiers }
         return item
+    }
+
+    // MARK: - Pearson WebJS autopilot
+
+    @objc private func runPearsonAuto() {
+        let fm = FileManager.default
+        let candidates = [Bundle.main.path(forResource: "pearson_auto", ofType: "py"),
+                          NSHomeDirectory() + "/Documents/deepseek-harness/default-workspace/screenqabar/scripts/pearson_auto.py"]
+        guard let script = candidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0) }) else {
+            notify("找不到 pearson_auto.py")
+            return
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["python3", script]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        p.terminationHandler = { _ in
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let out = String(data: data, encoding: .utf8) ?? ""
+            DispatchQueue.main.async { self.notify("Pearson 全自动结束\n\n" + String(out.suffix(500))) }
+        }
+        do {
+            try p.run()
+        } catch {
+            notify("启动失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func notify(_ msg: String) {
+        let a = NSAlert()
+        a.messageText = "Screen Q&A"
+        a.informativeText = msg
+        a.addButton(withTitle: "好")
+        a.runModal()
     }
 
     // MARK: - Global hotkey ⌃⌥Q
